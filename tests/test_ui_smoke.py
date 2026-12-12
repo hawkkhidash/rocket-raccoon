@@ -62,11 +62,29 @@ class RocketUISmokeTest(unittest.TestCase):
             # Roast button defaults to blue (active=false), turns red (active=true) when engaged
             self.assertEqual(str(win.roast_btn.property("active")), "false")
             self.assertFalse(personality.roast_mode)
-            win.home_view.orb.set_state("Speaking")
-            win.home_view.orb.set_speech_mouth(0.88, 0.95)
+            # Exercise Viseme mouth shapes (A wide open, O rounded, E teeth spread, M pressed) & 6 visual states
+            orb = win.home_view.orb
+            orb.set_state("Speaking")
+            orb.set_speech_viseme(0.92, 0.05, 0.35, 0.0, 0.95)  # A
             for _ in range(5):
-                win.home_view.orb._tick()
-            self.assertGreater(win.home_view.orb._mouth_open, 0.45)
+                orb._tick()
+            self.assertGreater(orb._mouth_open, 0.50)
+
+            orb.set_speech_viseme(0.60, -0.40, 0.05, 0.0, 0.85)  # O/U rounded
+            for _ in range(5):
+                orb._tick()
+            self.assertLess(orb._spread_x, -0.20)
+
+            orb.set_speech_viseme(0.22, 0.32, 0.90, 0.0, 0.60)  # S/Z teeth
+            for _ in range(5):
+                orb._tick()
+            self.assertGreater(orb._teeth, 0.55)
+
+            for st in ("Listening", "Thinking", "Executing", "Error", "Idle"):
+                orb.set_state(st)
+                orb._tick()
+                app.processEvents()
+            self.assertEqual(orb._state, "Idle")
 
             win._trigger_roast_mode()
             self.assertEqual(str(win.roast_btn.property("active")), "true")

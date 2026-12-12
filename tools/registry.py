@@ -13,6 +13,7 @@ from tools.permissions import PermissionGuard
 from tools.screenshot import ScreenshotTool
 from tools.system_control import SystemController
 from tools.web_search import WebSearchTool
+from tools.window_control import WindowController
 
 
 class ToolRegistry:
@@ -23,6 +24,7 @@ class ToolRegistry:
         self.memory = memory
         self.guard = PermissionGuard(config, memory)
         self.apps = AppController(self.guard, memory)
+        self.windows = WindowController(self.guard)
         self.system = SystemController(self.guard)
         self.files = FileManager(self.guard)
         self.screenshot = ScreenshotTool(self.guard, config.screenshots_dir)
@@ -52,7 +54,10 @@ class ToolRegistry:
                 "type": "function",
                 "function": {
                     "name": "close_app",
-                    "description": "Close a running user application by name.",
+                    "description": (
+                        "Terminate a running application process ONLY when user explicitly asks to kill/quit/terminate that app. "
+                        "NEVER use close_app for minimize, maximize, restore, hide, or switching windows."
+                    ),
                     "parameters": {
                         "type": "object",
                         "properties": {
@@ -60,6 +65,92 @@ class ToolRegistry:
                         },
                         "required": ["app_name"],
                     },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "minimize_window",
+                    "description": "Minimize the active window or a named window WITHOUT closing it (use for 'minimize', 'put this window away').",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "target": {"type": "string", "description": "Optional window title/app name or 'this window'."}
+                        },
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "maximize_window",
+                    "description": "Maximize the active window or a named window WITHOUT closing it (use for 'maximize', 'full screen').",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "target": {"type": "string", "description": "Optional window title/app name or 'this window'."}
+                        },
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "restore_window",
+                    "description": "Restore a minimized or maximized window back to normal size (use for 'restore', 'bring <app> back').",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "target": {"type": "string", "description": "Optional window title/app name or 'this window'."}
+                        },
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "switch_window",
+                    "description": "Switch focus to another open desktop window or a specific open application window.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "target": {"type": "string", "description": "Window title/app name or 'other window'."}
+                        },
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "hide_window",
+                    "description": "Hide a window ONLY when user explicitly says 'hide <window>'. Never use for minimize.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "target": {"type": "string", "description": "Window title/app name or 'this window'."}
+                        },
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "close_window",
+                    "description": "Close an active or named window ONLY when user explicitly requests closing that window (never for minimize/maximize/restore).",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "target": {"type": "string", "description": "Window title/app name or 'this window'."}
+                        },
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "list_open_windows",
+                    "description": "List currently open visible desktop windows.",
+                    "parameters": {"type": "object", "properties": {}},
                 },
             },
             {
@@ -422,6 +513,20 @@ class ToolRegistry:
                 return self.apps.open_app(str(args.get("app_name_or_path", "")))
             if name == "close_app":
                 return self.apps.close_app(str(args.get("app_name", "")))
+            if name == "minimize_window":
+                return self.windows.minimize_window(str(args.get("target", "")))
+            if name == "maximize_window":
+                return self.windows.maximize_window(str(args.get("target", "")))
+            if name == "restore_window":
+                return self.windows.restore_window(str(args.get("target", "")))
+            if name == "switch_window":
+                return self.windows.switch_window(str(args.get("target", "")))
+            if name == "hide_window":
+                return self.windows.hide_window(str(args.get("target", "")))
+            if name == "close_window":
+                return self.windows.close_window(str(args.get("target", "")))
+            if name == "list_open_windows":
+                return {"ok": True, "windows": self.windows.list_open_windows(include_self=False)}
             if name == "search_apps":
                 return {"ok": True, "apps": self.apps.search_apps(str(args.get("query", "")))}
             if name == "open_website":

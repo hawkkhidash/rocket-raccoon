@@ -9,30 +9,30 @@ import time
 from typing import Any, Callable
 
 
-# Windows SAPI SPVISEMES (0..21) mapped to (mouth_openness 0..1, vocal_energy 0..1)
-_VISEME_MAP: dict[int, tuple[float, float]] = {
-    0: (0.00, 0.05),   # silence
-    1: (0.85, 0.92),   # ae, ax, ah
-    2: (0.98, 1.00),   # aa
-    3: (0.88, 0.95),   # ao
-    4: (0.64, 0.80),   # ey, eh, uh
-    5: (0.58, 0.78),   # er
-    6: (0.52, 0.72),   # y, iy, ih, ix
-    7: (0.62, 0.84),   # w, uw
-    8: (0.72, 0.88),   # ow
-    9: (0.90, 0.96),   # aw
-    10: (0.78, 0.90),  # oy
-    11: (0.84, 0.92),  # ay
-    12: (0.34, 0.52),  # h
-    13: (0.42, 0.65),  # r
-    14: (0.46, 0.65),  # l
-    15: (0.28, 0.58),  # s, z
-    16: (0.38, 0.64),  # sh, ch, jh, zh
-    17: (0.36, 0.56),  # th, dh
-    18: (0.20, 0.48),  # f, v
-    19: (0.38, 0.62),  # d, t, n
-    20: (0.48, 0.68),  # k, g, ng
-    21: (0.06, 0.42),  # p, b, m
+# Windows SAPI SPVISEMES (0..21) -> (open_y, spread_x, teeth, pressed, vocal_energy)
+_VISEME_MAP: dict[int, tuple[float, float, float, float, float]] = {
+    0: (0.00, 0.00, 0.00, 0.00, 0.05),   # silence / neutral
+    1: (0.76, 0.20, 0.45, 0.00, 0.88),   # ae, ax, ah (A)
+    2: (0.94, 0.06, 0.35, 0.00, 1.00),   # aa (A wide)
+    3: (0.82, -0.22, 0.20, 0.00, 0.92),  # ao (AW/O)
+    4: (0.54, 0.36, 0.62, 0.00, 0.80),   # ey, eh, uh (E)
+    5: (0.48, -0.10, 0.30, 0.00, 0.76),  # er
+    6: (0.40, 0.48, 0.72, 0.00, 0.74),   # y, iy, ih, ix (E/I wide)
+    7: (0.46, -0.45, 0.05, 0.00, 0.82),  # w, uw (U/OO rounded)
+    8: (0.64, -0.36, 0.12, 0.00, 0.88),  # ow (O rounded)
+    9: (0.86, -0.15, 0.25, 0.00, 0.94),  # aw
+    10: (0.68, -0.25, 0.18, 0.00, 0.88), # oy
+    11: (0.80, 0.18, 0.45, 0.00, 0.90),  # ay
+    12: (0.34, 0.05, 0.25, 0.00, 0.52),  # h
+    13: (0.38, -0.18, 0.20, 0.00, 0.64), # r
+    14: (0.44, 0.12, 0.48, 0.00, 0.65),  # l
+    15: (0.22, 0.30, 0.92, 0.00, 0.58),  # s, z (teeth visible)
+    16: (0.32, -0.12, 0.78, 0.00, 0.64), # sh, ch, jh, zh
+    17: (0.30, 0.18, 0.86, 0.00, 0.56),  # th, dh (teeth visible)
+    18: (0.16, 0.20, 0.90, 0.20, 0.50),  # f, v (teeth on lower lip)
+    19: (0.34, 0.14, 0.58, 0.00, 0.62),  # d, t, n
+    20: (0.46, 0.08, 0.35, 0.00, 0.68),  # k, g, ng
+    21: (0.00, -0.08, 0.00, 1.00, 0.42), # p, b, m (closed pressed lips)
 }
 
 
@@ -61,6 +61,7 @@ class TextToSpeechEngine:
         self._voice_id = ""
         self._on_speaking_changed: Callable[[bool], None] | None = None
         self._on_mouth_updated: Callable[[float, float], None] | None = None
+        self._on_viseme_updated: Callable[[float, float, float, float, float], None] | None = None
         self._available = False
         self._voices_cache: list[dict[str, str]] = []
         self._ready_event = threading.Event()
@@ -85,6 +86,9 @@ class TextToSpeechEngine:
 
     def set_mouth_callback(self, cb: Callable[[float, float], None] | None) -> None:
         self._on_mouth_updated = cb
+
+    def set_viseme_callback(self, cb: Callable[[float, float, float, float, float], None] | None) -> None:
+        self._on_viseme_updated = cb
 
     def list_voices(self) -> list[dict[str, str]]:
         return list(self._voices_cache)
@@ -125,17 +129,34 @@ class TextToSpeechEngine:
         self._stop_event.set()
         self._queue.put(("quit", None))
 
-    def _emit_mouth(self, openness: float, energy: float) -> None:
+    def _emit_mouth(
+        self,
+        open_y: float,
+        energy: float,
+        spread_x: float = 0.0,
+        teeth: float = 0.0,
+        pressed: float = 0.0,
+    ) -> None:
+        oy = max(0.0, min(1.0, open_y))
+        en = max(0.0, min(1.0, energy))
+        sx = max(-1.0, min(1.0, spread_x))
+        th = max(0.0, min(1.0, teeth))
+        pr = max(0.0, min(1.0, pressed))
+        if self._on_viseme_updated:
+            try:
+                self._on_viseme_updated(oy, sx, th, pr, en)
+            except Exception:
+                pass
         if self._on_mouth_updated:
             try:
-                self._on_mouth_updated(max(0.0, min(1.0, openness)), max(0.0, min(1.0, energy)))
+                self._on_mouth_updated(oy, en)
             except Exception:
                 pass
 
     def _emit_speaking(self, state: bool) -> None:
         if not state:
             self._current_spoken_text = ""
-            self._emit_mouth(0.0, 0.0)
+            self._emit_mouth(0.0, 0.0, 0.0, 0.0, 0.0)
         if self._speaking != state:
             self._speaking = state
             if self._on_speaking_changed:
@@ -159,11 +180,11 @@ class TextToSpeechEngine:
 
             class _SAPISink:
                 def OnViseme(self, stream_num, stream_pos, duration, next_viseme, feature, cur_viseme):
-                    openness, energy = _VISEME_MAP.get(int(cur_viseme), (0.35, 0.6))
-                    engine_ref._emit_mouth(openness, energy)
+                    oy, sx, th, pr, en = _VISEME_MAP.get(int(cur_viseme), (0.35, 0.05, 0.30, 0.0, 0.60))
+                    engine_ref._emit_mouth(oy, en, sx, th, pr)
 
                 def OnEndStream(self, stream_num, stream_pos):
-                    engine_ref._emit_mouth(0.0, 0.0)
+                    engine_ref._emit_mouth(0.0, 0.0, 0.0, 0.0, 0.0)
 
             try:
                 event_sink = win32com.client.WithEvents(voice, _SAPISink)

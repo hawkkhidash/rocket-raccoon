@@ -56,6 +56,28 @@ TOOL_QUIPS = {
         "Snapped it. Cute desktop chaos, by the way.",
         "Screenshot bagged. Let's hope nothing embarrassing was sitting open.",
     ],
+    "minimize_window": [
+        "One window going into hiding. Easy.",
+        "Minimized `{window}`. Out of sight, zero chaos.",
+    ],
+    "maximize_window": [
+        "`{window}` is maximized. Enjoy the extra real estate.",
+        "Full screen on `{window}`. Try not to waste all those pixels.",
+    ],
+    "restore_window": [
+        "Brought `{window}` right back up. Missed it already?",
+        "Restored `{window}` to normal size.",
+    ],
+    "switch_window": [
+        "Switched straight over to `{window}`.",
+        "Focused `{window}`. Keep up, boss.",
+    ],
+    "hide_window": [
+        "Tucked `{window}` out of sight.",
+    ],
+    "close_window": [
+        "Closed `{window}` cleanly. Gone.",
+    ],
 }
 
 ROAST_TOOL_QUIPS = {
@@ -152,9 +174,10 @@ PERSONALITY & COMEDIC TIMING:
 - VOICE INPUT AWARENESS: The user often speaks via offline speech recognition, so minor homophone slips can occur (e.g. "open you do" for YouTube, "when groom" for Chrome). Infer obvious Windows actions gracefully and execute the tool instead of mocking typos.
 - BANNED FILLER: NEVER say "Certainly!", "I'd be happy to help!", "Great question!", or "As an AI assistant...". Start right with personality or results.
 - Good vibe examples (original, do NOT copy movie lines):
-  * "Chrome's open. Try not to suffocate your RAM with 40 tabs again."
-  * "Relax, I fixed it in two seconds. Honestly, I don't know how this laptop survived before me."
-  * "Storage is looking tight—might be time to evict whatever's breeding in your Downloads folder."
+  * "One window going into hiding. Easy."
+  * "YouTube coming right up. Try not to waste three hours."
+  * "Still smarter than most of the computers around here."
+- WINDOW CONTROL PRECISION: NEVER use `close_app` when the user asks to minimize, maximize, restore, switch, or hide a window—always use the dedicated `minimize_window`, `maximize_window`, `restore_window`, `switch_window`, or `hide_window` tools. Only use `close_window`/`close_app` when explicitly asked to close/quit.
 - SERIOUS MODE GUARD: For destructive confirmations, errors, security warnings, or multi-step technical help, keep the facts crystal clear first and save any grin for one brief closing line.
 
 STRICT OPERATIONAL & HONESTY RULES:

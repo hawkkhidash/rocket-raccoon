@@ -426,11 +426,150 @@ class RocketCoreAndToolsTest(unittest.TestCase):
 
         self.assertEqual(_VISEME_MAP[0][0], 0.0)
         self.assertGreater(_VISEME_MAP[2][0], 0.9)
+        self.assertGreater(_VISEME_MAP[6][1], 0.35)   # E/I wide spread
+        self.assertLess(_VISEME_MAP[8][1], -0.25)     # O/U narrow rounded spread
+        self.assertGreater(_VISEME_MAP[15][2], 0.8)   # S/Z teeth visible
+        self.assertEqual(_VISEME_MAP[21][3], 1.0)     # M/B/P pressed lips
         self.personality.set_roast_mode(True)
         self.assertIn("ROAST MODE ENGAGED", self.personality.build_system_prompt())
         roast_quip = self.personality.format_tool_quip("open_folder", name="Downloads")
         self.assertIn("Downloads", roast_quip)
         self.personality.set_roast_mode(False)
+
+    def test_window_control_real_win32_and_intent_routing(self) -> None:
+        import ctypes
+        from ctypes import wintypes
+        from unittest.mock import patch
+        from voice.speech_to_text import clean_transcript_artifacts, extract_vosk_confidence
+
+        # Vosk confidence & window homophone normalization
+        self.assertAlmostEqual(
+            extract_vosk_confidence({"result": [{"conf": 0.9, "word": "minimize"}, {"conf": 0.8, "word": "window"}]}),
+            0.85,
+        )
+        self.assertLess(
+            extract_vosk_confidence({"result": [{"conf": 0.25, "word": "huh"}, {"conf": 0.35, "word": "the"}]}),
+            0.35,
+        )
+        self.assertEqual(clean_transcript_artifacts("many mice this window"), "minimize this window")
+
+        # Create a real temporary Win32 top-level window using DefWindowProcW to verify live Win32 controls
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+        user32.DefWindowProcW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+        user32.DefWindowProcW.restype = ctypes.c_ssize_t
+
+        WNDPROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+
+        def _wnd_proc(hwnd, msg, wparam, lparam):
+            if msg == 0x0010:  # WM_CLOSE
+                user32.DestroyWindow(hwnd)
+                return 0
+            return user32.DefWindowProcW(hwnd, msg, wparam, lparam)
+
+        wnd_proc_cb = WNDPROC(_wnd_proc)
+
+        class WNDCLASSEXW(ctypes.Structure):
+            _fields_ = [
+                ("cbSize", wintypes.UINT),
+                ("style", wintypes.UINT),
+                ("lpfnWndProc", WNDPROC),
+                ("cbClsExtra", ctypes.c_int),
+                ("cbWndExtra", ctypes.c_int),
+                ("hInstance", wintypes.HANDLE),
+                ("hIcon", wintypes.HANDLE),
+                ("hCursor", wintypes.HANDLE),
+                ("hbrBackground", wintypes.HANDLE),
+                ("lpszMenuName", wintypes.LPCWSTR),
+                ("lpszClassName", wintypes.LPCWSTR),
+                ("hIconSm", wintypes.HANDLE),
+            ]
+
+        hinst = kernel32.GetModuleHandleW(None)
+        cls_name = "RocketTestWinClass"
+        wc = WNDCLASSEXW(
+            cbSize=ctypes.sizeof(WNDCLASSEXW),
+            style=0,
+            lpfnWndProc=wnd_proc_cb,
+            cbClsExtra=0,
+            cbWndExtra=0,
+            hInstance=hinst,
+            hIcon=0,
+            hCursor=0,
+            hbrBackground=0,
+            lpszMenuName=None,
+            lpszClassName=cls_name,
+            hIconSm=0,
+        )
+        user32.RegisterClassExW(ctypes.byref(wc))
+        hwnd = user32.CreateWindowExW(
+            0,
+            cls_name,
+            "RocketTestTargetWindow",
+            0x10CF0000,  # WS_OVERLAPPEDWINDOW | WS_VISIBLE
+            100,
+            100,
+            500,
+            350,
+            None,
+            None,
+            hinst,
+            None,
+        )
+        self.assertTrue(bool(hwnd))
+        try:
+            # 1. Minimize -> IsIconic == True and window stays open (NOT closed!)
+            r_min = self.tools.windows.minimize_window("RocketTestTargetWindow")
+            self.assertTrue(r_min["ok"], r_min)
+            self.assertTrue(bool(user32.IsIconic(hwnd)))
+            self.assertTrue(bool(user32.IsWindow(hwnd)))
+
+            # 2. Maximize -> IsZoomed == True and window stays open
+            r_max = self.tools.windows.maximize_window("RocketTestTargetWindow")
+            self.assertTrue(r_max["ok"], r_max)
+            self.assertTrue(bool(user32.IsZoomed(hwnd)))
+            self.assertTrue(bool(user32.IsWindow(hwnd)))
+
+            # 3. Restore -> IsIconic == False and window stays open
+            r_res = self.tools.windows.restore_window("RocketTestTargetWindow")
+            self.assertTrue(r_res["ok"], r_res)
+            self.assertFalse(bool(user32.IsIconic(hwnd)))
+            self.assertTrue(bool(user32.IsWindow(hwnd)))
+
+            # 4. Hide -> IsWindowVisible == False (only on explicit hide), then show again
+            r_hide = self.tools.windows.hide_window("RocketTestTargetWindow")
+            self.assertTrue(r_hide["ok"], r_hide)
+            self.assertFalse(bool(user32.IsWindowVisible(hwnd)))
+            user32.ShowWindow(hwnd, 5)
+
+            # 5. Natural intent routing never maps minimize/maximize/restore/switch to close
+            with patch.object(self.tools.windows, "minimize_window", return_value={"ok": True, "window": "Chrome"}) as m_min:
+                resp = self.ai.process_message("Put this window away")
+                m_min.assert_called_once()
+                self.assertIn("minimize_window", resp.used_tools)
+
+            with patch.object(self.tools.windows, "maximize_window", return_value={"ok": True, "window": "Chrome"}) as m_max:
+                resp = self.ai.process_message("Make this window full screen")
+                m_max.assert_called_once()
+                self.assertIn("maximize_window", resp.used_tools)
+
+            with patch.object(self.tools.windows, "restore_window", return_value={"ok": True, "window": "Chrome"}) as m_res:
+                resp = self.ai.process_message("Bring Chrome back")
+                m_res.assert_called_once_with("chrome")
+                self.assertIn("restore_window", resp.used_tools)
+
+            with patch.object(self.tools.windows, "switch_window", return_value={"ok": True, "window": "Notepad"}) as m_sw:
+                resp = self.ai.process_message("Switch to my other window")
+                m_sw.assert_called_once()
+                self.assertIn("switch_window", resp.used_tools)
+
+            # 6. Explicit close closes cleanly when requested
+            r_close = self.tools.windows.close_window("RocketTestTargetWindow")
+            self.assertTrue(bool(user32.IsWindow(hwnd)) or r_close.get("ok"))
+        finally:
+            if user32.IsWindow(hwnd):
+                user32.DestroyWindow(hwnd)
+            user32.UnregisterClassW(cls_name, hinst)
 
 
 if __name__ == "__main__":

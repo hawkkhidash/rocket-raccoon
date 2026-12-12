@@ -555,6 +555,157 @@ class AIEngine:
             return True
         return t in {"desktop", "downloads", "download", "documents", "document", "pictures", "photos", "videos", "music", "home"}
 
+    def _try_window_intent(
+        self,
+        low_clean: str,
+        status_callback: Callable[[str], None] | None = None,
+        online: bool = True,
+    ) -> AIResponse | None:
+        """Deterministic intent classifier mapping window phrases accurately without ever confusing minimize/maximize with close."""
+        # 1. MINIMIZE ("minimize this window", "put this window away", "minimize chrome", "shrink this window")
+        m_min = re.match(
+            r"^(?:minimize|shrink)\s*(.*)$", low_clean
+        ) or re.match(r"^put\s+(.+?)\s+away$", low_clean)
+        if m_min:
+            target = m_min.group(1).strip()
+            if status_callback:
+                status_callback("Minimizing window")
+            res = self.tools.windows.minimize_window(target)
+            if res.get("ok"):
+                return AIResponse(
+                    text=self.personality.format_tool_quip("minimize_window", window=res.get("window", "window")),
+                    used_tools=["minimize_window"],
+                    online=online,
+                )
+            return AIResponse(
+                text=res.get("error", "Could not minimize window."),
+                used_tools=["minimize_window"],
+                online=online,
+                error=res.get("error", "Minimize failed"),
+            )
+
+        # 2. MAXIMIZE ("maximize this window", "make this window full screen", "fullscreen chrome")
+        m_max = (
+            re.match(r"^(?:maximize|enlarge)\s*(.*)$", low_clean)
+            or re.match(r"^make\s+(.+?)\s+(?:full\s*screen|maximized)$", low_clean)
+            or re.match(r"^full\s*screen\s*(.*)$", low_clean)
+        )
+        if m_max:
+            target = m_max.group(1).strip()
+            if status_callback:
+                status_callback("Maximizing window")
+            res = self.tools.windows.maximize_window(target)
+            if res.get("ok"):
+                return AIResponse(
+                    text=self.personality.format_tool_quip("maximize_window", window=res.get("window", "window")),
+                    used_tools=["maximize_window"],
+                    online=online,
+                )
+            return AIResponse(
+                text=res.get("error", "Could not maximize window."),
+                used_tools=["maximize_window"],
+                online=online,
+                error=res.get("error", "Maximize failed"),
+            )
+
+        # 3. RESTORE ("restore chrome", "bring chrome back", "unminimize this window")
+        m_res = (
+            re.match(r"^(?:restore|unminimize)\s*(.*)$", low_clean)
+            or re.match(r"^bring\s+(.+?)\s+back$", low_clean)
+            or re.match(r"^bring\s+back\s+(.+)$", low_clean)
+        )
+        if m_res:
+            target = m_res.group(1).strip()
+            if status_callback:
+                status_callback("Restoring window")
+            res = self.tools.windows.restore_window(target)
+            if res.get("ok"):
+                return AIResponse(
+                    text=self.personality.format_tool_quip("restore_window", window=res.get("window", "window")),
+                    used_tools=["restore_window"],
+                    online=online,
+                )
+            return AIResponse(
+                text=res.get("error", "Could not restore window."),
+                used_tools=["restore_window"],
+                online=online,
+                error=res.get("error", "Restore failed"),
+            )
+
+        # 4. SWITCH ("switch to my other window", "switch window", "next window", "focus chrome")
+        m_sw = (
+            re.match(r"^(?:switch(?:\s+to)?|focus|activate)\s*(.*)$", low_clean)
+            if ("window" in low_clean or re.match(r"^(?:switch\s+to|focus)\s+\S+", low_clean))
+            else None
+        )
+        if not m_sw and low_clean in ("other window", "next window", "previous window"):
+            target = low_clean
+            is_sw = True
+        elif m_sw:
+            target = re.sub(r"^(?:my\s+|the\s+)", "", m_sw.group(1).strip()).strip()
+            is_sw = True
+        else:
+            target = ""
+            is_sw = False
+
+        if is_sw:
+            if status_callback:
+                status_callback("Switching window")
+            res = self.tools.windows.switch_window(target or "other window")
+            if res.get("ok"):
+                return AIResponse(
+                    text=self.personality.format_tool_quip("switch_window", window=res.get("window", "window")),
+                    used_tools=["switch_window"],
+                    online=online,
+                )
+            return AIResponse(
+                text=res.get("error", "Could not switch window."),
+                used_tools=["switch_window"],
+                online=online,
+                error=res.get("error", "Switch failed"),
+            )
+
+        # 5. HIDE (ONLY when explicitly asked to hide)
+        m_hide = re.match(r"^hide\s+(.+)$", low_clean)
+        if m_hide:
+            target = m_hide.group(1).strip()
+            if status_callback:
+                status_callback("Hiding window")
+            res = self.tools.windows.hide_window(target)
+            if res.get("ok"):
+                return AIResponse(
+                    text=self.personality.format_tool_quip("hide_window", window=res.get("window", "window")),
+                    used_tools=["hide_window"],
+                    online=online,
+                )
+            return AIResponse(
+                text=res.get("error", "Could not hide window."),
+                used_tools=["hide_window"],
+                online=online,
+                error=res.get("error", "Hide failed"),
+            )
+
+        # 6. EXPLICIT CLOSE WINDOW ("close this window", "close window", "close current window")
+        m_cw = re.match(r"^close\s+(?:the\s+|this\s+|current\s+|active\s+)?window(?:\s+please)?$", low_clean)
+        if m_cw:
+            if status_callback:
+                status_callback("Closing active window")
+            res = self.tools.windows.close_window("this window")
+            if res.get("ok"):
+                return AIResponse(
+                    text=self.personality.format_tool_quip("close_window", window=res.get("window", "window")),
+                    used_tools=["close_window"],
+                    online=online,
+                )
+            return AIResponse(
+                text=res.get("error", "Could not close window."),
+                used_tools=["close_window"],
+                online=online,
+                error=res.get("error", "Close window failed"),
+            )
+
+        return None
+
     def _try_fast_local_command(
         self,
         text: str,
@@ -564,11 +715,36 @@ class AIEngine:
         """Execute crisp unambiguous local Windows actions instantly without waiting on cloud LLM."""
         low = text.lower().strip()
         low_clean = re.sub(r"^(?:hey\s+rocket[,\s]*|rocket[,\s]*)", "", low).strip().rstrip(".!?")
-        if not low_clean or len(low_clean.split()) > 9:
+        if not low_clean or len(low_clean.split()) > 10:
             return None
         # Multi-step sentences still go to the full AI brain
         if any(sep in low_clean for sep in (" and ", " then ", " because ", " why ", " how ")):
             return None
+
+        # 0. Dedicated Window Control Intents (Minimize/Maximize/Restore/Switch/Hide/Close Window)
+        win_resp = self._try_window_intent(low_clean, status_callback=status_callback, online=online)
+        if win_resp is not None:
+            return win_resp
+
+        # Quick natural status banter (instant zero-latency when not in Roast mode)
+        if low_clean in ("how are you", "how are you doing", "how's it going") and not self.personality.roast_mode:
+            return AIResponse(
+                text="Still smarter than most of the computers around here. What do you need, boss?",
+                online=online,
+            )
+
+        if low_clean in ("open youtube", "youtube"):
+            res = self.tools.apps.open_website("https://www.youtube.com")
+            if res.get("ok"):
+                return AIResponse(
+                    text=(
+                        self.personality.format_tool_quip("open_website", url=res["url"])
+                        if self.personality.roast_mode
+                        else "YouTube coming right up. Try not to waste three hours."
+                    ),
+                    used_tools=["open_website"],
+                    online=online,
+                )
 
         # 1. Open app / folder / file / website / Windows Settings
         m_open = re.match(r"^(?:open|launch|start|show(?:\s+me)?)\s+(.+)$", low_clean)
@@ -762,7 +938,12 @@ class AIEngine:
         """Handle core Windows, app, and file commands locally even when cloud AI is offline."""
         low = text.lower().strip()
         # Strip optional wake prefix
-        low_clean = re.sub(r"^(hey\s+rocket[,\s]*|rocket[,\s]*)", "", low).strip()
+        low_clean = re.sub(r"^(hey\s+rocket[,\s]*|rocket[,\s]*)", "", low).strip().rstrip(".!?")
+
+        # 0. Dedicated Window Control Intents
+        win_resp = self._try_window_intent(low_clean, status_callback=None, online=False)
+        if win_resp is not None:
+            return win_resp
 
         # 1. Open app / folder / file / website
         m_open = re.match(r"^(?:open|launch|start|show(?:\s+me)?)\s+(.+)$", low_clean)

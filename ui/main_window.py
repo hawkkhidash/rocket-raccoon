@@ -53,7 +53,8 @@ class _VoiceBridge(QObject):
     final_text = Signal(str)
     interrupt_requested = Signal(str)
     barge_in_speech = Signal(str)
-    speech_mouth = Signal(float, float)
+    speech_viseme = Signal(float, float, float, float, float)
+    stt_unclear = Signal(str)
     audio_level = Signal(float)
     stt_error = Signal(str)
     stt_stopped = Signal()
@@ -348,6 +349,7 @@ class RocketMainWindow(QMainWindow):
         self._health_worker: _StartupHealthWorker | None = None
 
         self.setWindowTitle("ROCKET RACCOON — G.O.A.T Desktop AI")
+        self.tools.windows.set_self_hwnd(int(self.winId()))
         self.setWindowFlags(Qt.Window | Qt.FramelessWindowHint)
         self.resize(1280, 720)
         self.setMinimumSize(1024, 576)
@@ -584,6 +586,10 @@ class RocketMainWindow(QMainWindow):
             self._drag_pos = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
             event.accept()
 
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        self.tools.windows.set_self_hwnd(int(self.winId()))
+
     def mouseMoveEvent(self, event) -> None:  # noqa: N802
         if self._drag_pos is not None and event.buttons() & Qt.LeftButton and not self.isMaximized():
             self.move(event.globalPosition().toPoint() - self._drag_pos)
@@ -799,6 +805,9 @@ class RocketMainWindow(QMainWindow):
             self.home_view.set_status("Speaking", "Voice output active")
             self.tts.speak(resp.text)
             self._sync_voice_gate()
+        elif resp.error:
+            self._sync_voice_gate()
+            self.home_view.set_status("Error", resp.error[:80])
         else:
             self._sync_voice_gate()
             if self.stt.is_listening:
@@ -810,14 +819,17 @@ class RocketMainWindow(QMainWindow):
 
     def _wire_voice_signals(self) -> None:
         self.tts.set_speaking_callback(lambda sp: self.voice_bridge.speaking_changed.emit(sp))
-        self.tts.set_mouth_callback(lambda op, en: self.voice_bridge.speech_mouth.emit(op, en))
+        self.tts.set_viseme_callback(
+            lambda oy, sx, th, pr, en: self.voice_bridge.speech_viseme.emit(oy, sx, th, pr, en)
+        )
 
         self.voice_bridge.speaking_changed.connect(self._on_speaking_changed)
-        self.voice_bridge.speech_mouth.connect(self.home_view.orb.set_speech_mouth)
+        self.voice_bridge.speech_viseme.connect(self.home_view.orb.set_speech_viseme)
         self.voice_bridge.partial_text.connect(self._on_partial_voice_text)
         self.voice_bridge.final_text.connect(self._on_voice_final)
         self.voice_bridge.interrupt_requested.connect(self._on_voice_interrupt)
         self.voice_bridge.barge_in_speech.connect(self._on_barge_in_speech)
+        self.voice_bridge.stt_unclear.connect(self._on_stt_unclear)
         self.voice_bridge.audio_level.connect(self.home_view.orb.set_audio_level)
         self.voice_bridge.stt_error.connect(self._on_stt_error)
         self.voice_bridge.stt_stopped.connect(self._on_stt_stopped)
@@ -842,6 +854,15 @@ class RocketMainWindow(QMainWindow):
         if cleaned:
             self.home_view.transcript_preview.setText(f'Hearing: "{cleaned}"')
             self.home_view.transcript_preview.setVisible(True)
+
+    @Slot(str)
+    def _on_stt_unclear(self, raw_guess: str) -> None:
+        """Ask user to repeat when confidence is low instead of running a guessed command."""
+        msg = "Didn't quite catch that clearly—mind repeating it, boss?"
+        self.home_view.set_status("Listening", "Say that again cleanly...")
+        self.home_view.append_message("assistant", msg)
+        if self.config.settings.tts_enabled and self.tts.is_available:
+            self.tts.speak(msg)
 
     @Slot(bool)
     def _on_speaking_changed(self, speaking: bool) -> None:
@@ -890,6 +911,7 @@ class RocketMainWindow(QMainWindow):
             on_stopped=lambda: self.voice_bridge.stt_stopped.emit(),
             on_interrupt=lambda cmd: self.voice_bridge.interrupt_requested.emit(cmd),
             on_barge_in_speech=lambda p: self.voice_bridge.barge_in_speech.emit(p),
+            on_unclear=lambda raw: self.voice_bridge.stt_unclear.emit(raw),
             continuous=True,
         )
         self._sync_voice_gate()

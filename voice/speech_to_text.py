@@ -102,6 +102,14 @@ _IMPERATIVE_BREAKTHROUGH_WORDS = {
     "create",
     "delete",
     "move",
+    "minimize",
+    "maximize",
+    "restore",
+    "switch",
+    "hide",
+    "put",
+    "bring",
+    "make",
     "screenshot",
     "roast",
     "what",
@@ -112,6 +120,33 @@ _IMPERATIVE_BREAKTHROUGH_WORDS = {
     "where",
     "tell",
     "show",
+}
+
+_TRAILING_INCOMPLETE_WORDS = {
+    "open",
+    "close",
+    "minimize",
+    "maximize",
+    "restore",
+    "switch",
+    "hide",
+    "put",
+    "make",
+    "bring",
+    "move",
+    "create",
+    "delete",
+    "search",
+    "find",
+    "check",
+    "to",
+    "the",
+    "my",
+    "this",
+    "a",
+    "in",
+    "on",
+    "for",
 }
 
 
@@ -129,7 +164,7 @@ def is_tts_self_echo(candidate: str, active_tts_words: set[str] | None = None) -
 
 
 _STT_PREFIX_SLIP_RE = re.compile(
-    r"^(?:the|a|an|uh|um|oh)\s+(?=(?:open|close|launch|start|search|find|check|mute|unmute|pause|play|next|create|delete|move|rename|what|how|show|stop|rocket)\b)",
+    r"^(?:the|a|an|uh|um|oh)\s+(?=(?:open|close|launch|start|minimize|maximize|restore|switch|hide|put|bring|make|search|find|check|mute|unmute|pause|play|next|create|delete|move|rename|what|how|show|stop|rocket)\b)",
     re.IGNORECASE,
 )
 _STT_HOMOPHONE_PHRASES: tuple[tuple[re.Pattern[str], str], ...] = (
@@ -138,7 +173,18 @@ _STT_HOMOPHONE_PHRASES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bopen\s+(?:you\s+do|you'd\s+you|you\s+to|your\s+tube)\b", re.I), "open youtube"),
     (re.compile(r"\bopen\s+note\s*bad\b", re.I), "open notepad"),
     (re.compile(r"\bopen\s+down\s*load\b", re.I), "open downloads"),
+    (re.compile(r"\b(?:many\s+mice|mini\s+mice|minnie\s+mice)\b", re.I), "minimize"),
+    (re.compile(r"\b(?:max\s+i\s+mice|maxi\s+mice|maximus)\b", re.I), "maximize"),
 )
+
+
+def extract_vosk_confidence(res: dict) -> float:
+    """Return average word confidence (0.0 - 1.0) when Vosk SetWords(True) results are present."""
+    words = res.get("result")
+    if not isinstance(words, list) or not words:
+        return 1.0
+    confs = [float(w.get("conf", 1.0)) for w in words if isinstance(w, dict)]
+    return (sum(confs) / len(confs)) if confs else 1.0
 
 
 def clean_transcript_artifacts(text: str) -> str:
@@ -427,6 +473,7 @@ class SpeechToTextEngine:
         on_stopped: Callable[[], None] | None = None,
         on_interrupt: Callable[[str], None] | None = None,
         on_barge_in_speech: Callable[[str], None] | None = None,
+        on_unclear: Callable[[str], None] | None = None,
         continuous: bool = True,
     ) -> bool:
         if self._listening:
@@ -441,7 +488,7 @@ class SpeechToTextEngine:
         self._listening = True
         self._thread = threading.Thread(
             target=self._listen_worker,
-            args=(on_partial, on_final, on_level, on_error, on_stopped, on_interrupt, on_barge_in_speech),
+            args=(on_partial, on_final, on_level, on_error, on_stopped, on_interrupt, on_barge_in_speech, on_unclear),
             name="RocketSTTWorker",
             daemon=True,
         )
@@ -517,6 +564,7 @@ class SpeechToTextEngine:
         on_stopped: Callable[[], None] | None,
         on_interrupt: Callable[[str], None] | None,
         on_barge_in_speech: Callable[[str], None] | None,
+        on_unclear: Callable[[str], None] | None,
     ) -> None:
         audio_q: queue.Queue[bytes] = queue.Queue()
         try:
@@ -526,6 +574,10 @@ class SpeechToTextEngine:
             model = self.ensure_model_loaded()
             device_idx = self.config.settings.mic_device_index
             rec = KaldiRecognizer(model, 16000)
+            try:
+                rec.SetWords(True)
+            except Exception:
+                pass
 
             def _audio_cb(indata, frames, time_info, status):
                 if not self._stop_event.is_set() and not self._paused:
@@ -617,7 +669,9 @@ class SpeechToTextEngine:
                         noise_floor = max(85.0, min(550.0, noise_floor * 0.94 + rms_raw * 0.06))
                     elif is_voiced:
                         voiced_frames += 1
-                        hangover_frames = 15  # ~0.75s clean tail before forcing endpoint flush
+                        # Give extra pause room when user pauses mid-command (e.g. "open ... chrome")
+                        last_word = last_partial.split()[-1] if last_partial else ""
+                        hangover_frames = 22 if last_word in _TRAILING_INCOMPLETE_WORDS else 15
 
                     if not active_utterance:
                         if not is_voiced:
@@ -639,6 +693,7 @@ class SpeechToTextEngine:
 
                     if rec.AcceptWaveform(processed):
                         res = json.loads(rec.Result())
+                        avg_conf = extract_vosk_confidence(res)
                         text = clean_transcript_artifacts(res.get("text", "").strip())
                         partial_stability.clear()
                         last_partial = ""
@@ -647,7 +702,8 @@ class SpeechToTextEngine:
 
                         tokens = _meaningful_tokens(text)
                         was_mid = mid_utterance_barge_in
-                        voiced_ok = voiced_frames >= 3 and len(text) >= 2
+                        vf_count = voiced_frames
+                        voiced_ok = vf_count >= 3 and len(text) >= 2
                         voiced_frames = 0
                         hangover_frames = 0
                         active_utterance = False
@@ -672,7 +728,15 @@ class SpeechToTextEngine:
                         if tts_active and not was_mid and is_tts_self_echo(text, tts_words):
                             continue
 
-                        # 3. Full new utterance -> immediately cancels previous command & runs this one!
+                        # 3. Confidence gate: reject room noise (<0.34) & ask to repeat when garbled (<0.48)
+                        if avg_conf < 0.34:
+                            continue
+                        if avg_conf < 0.48 and vf_count >= 4 and len(tokens) >= 2:
+                            if on_unclear:
+                                on_unclear(text)
+                            continue
+
+                        # 4. Full new utterance -> immediately cancels previous command & runs this one!
                         if on_final:
                             on_final(text)
                         if not self._continuous:
