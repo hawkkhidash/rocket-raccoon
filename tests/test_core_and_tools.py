@@ -604,6 +604,37 @@ class RocketCoreAndToolsTest(unittest.TestCase):
             self.ai._validate_llm_tool_call("web_search", '{"query": "met mirror", "open_in_browser": true}', "search it again")
         )
 
+        # Regression: British 'maximise' & trailing 'is' route locally, and blocked LLM loop call logs cleanly via self.config.logger
+        with patch.object(self.tools.windows, "maximize_window", return_value={"ok": True, "window": "Google Chrome"}) as m_mx:
+            self.ai.process_message("maximise google chrome is")
+            m_mx.assert_called_once_with("google chrome")
+
+        class _TC:
+            id = "call_1"
+            class function:
+                name = "web_search"
+                arguments = '{"query": "met mirror", "open_in_browser": true}'
+        class _Msg1:
+            content = ""
+            tool_calls = [_TC()]
+        class _Msg2:
+            content = "What would you like me to do?"
+            tool_calls = []
+        class _Choice:
+            def __init__(self, m):
+                self.message = m
+        class _Resp:
+            def __init__(self, m):
+                self.choices = [_Choice(m)]
+
+        self.config.set_api_key("test-gemini-key", provider="gemini")
+        self.config.settings.api_provider = "gemini"
+        with patch.object(self.ai, "_create_chat_completion", side_effect=[_Resp(_Msg1()), _Resp(_Msg2())]):
+            loop_res = self.ai._run_llm_loop("the office")
+        self.assertTrue(loop_res.online)
+        self.assertEqual(loop_res.text, "What would you like me to do?")
+        self.config.set_api_key("", provider="gemini")
+
         # 1b. Google-only web search & open_app("google") priority + duplicate search guard
         with patch("tools.web_search.webbrowser.open") as m_wb:
             s1 = self.tools.web.search("cats", open_in_browser=True)

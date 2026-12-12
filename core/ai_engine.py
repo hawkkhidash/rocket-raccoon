@@ -528,7 +528,7 @@ class AIEngine:
                 fn_name = tc.function.name
                 blocked_reason = self._validate_llm_tool_call(fn_name, tc.function.arguments, user_text)
                 if blocked_reason:
-                    logger.warning("AI guard %s", blocked_reason)
+                    self.config.logger.warning("AI guard %s", blocked_reason)
                     result_dict = {"ok": False, "blocked": True, "error": blocked_reason}
                     result_json = json.dumps(result_dict, ensure_ascii=False)
                 else:
@@ -936,12 +936,12 @@ class AIEngine:
         online: bool = True,
     ) -> AIResponse | None:
         """Deterministic intent classifier mapping window phrases accurately without ever confusing minimize/maximize with close."""
-        # 1. MINIMIZE ("minimize this window", "put this window away", "minimize chrome", "shrink this window")
+        # 1. MINIMIZE ("minimize this window", "minimise chrome", "put this window away")
         m_min = re.match(
-            r"^(?:minimize|shrink)\s*(.*)$", low_clean
+            r"^(?:minimise|minimize|shrink)\s*(.*)$", low_clean
         ) or re.match(r"^put\s+(.+?)\s+away$", low_clean)
         if m_min:
-            target = m_min.group(1).strip()
+            target = re.sub(r"\s+(?:is|please|now)$", "", m_min.group(1).strip()).strip()
             if status_callback:
                 status_callback("Minimizing window")
             res = self.tools.windows.minimize_window(target)
@@ -958,14 +958,14 @@ class AIEngine:
                 error=res.get("error", "Minimize failed"),
             )
 
-        # 2. MAXIMIZE ("maximize this window", "make this window full screen", "fullscreen chrome")
+        # 2. MAXIMIZE ("maximize this window", "maximise chrome", "make this window full screen")
         m_max = (
-            re.match(r"^(?:maximize|enlarge)\s*(.*)$", low_clean)
-            or re.match(r"^make\s+(.+?)\s+(?:full\s*screen|maximized)$", low_clean)
+            re.match(r"^(?:maximise|maximize|enlarge)\s*(.*)$", low_clean)
+            or re.match(r"^make\s+(.+?)\s+(?:full\s*screen|maximized|maximised)$", low_clean)
             or re.match(r"^full\s*screen\s*(.*)$", low_clean)
         )
         if m_max:
-            target = m_max.group(1).strip()
+            target = re.sub(r"\s+(?:is|please|now)$", "", m_max.group(1).strip()).strip()
             if status_callback:
                 status_callback("Maximizing window")
             res = self.tools.windows.maximize_window(target)
@@ -984,12 +984,12 @@ class AIEngine:
 
         # 3. RESTORE ("restore chrome", "bring chrome back", "unminimize this window")
         m_res = (
-            re.match(r"^(?:restore|unminimize)\s*(.*)$", low_clean)
+            re.match(r"^(?:restore|unminimise|unminimize)\s*(.*)$", low_clean)
             or re.match(r"^bring\s+(.+?)\s+back$", low_clean)
             or re.match(r"^bring\s+back\s+(.+)$", low_clean)
         )
         if m_res:
-            target = m_res.group(1).strip()
+            target = re.sub(r"\s+(?:is|please|now)$", "", m_res.group(1).strip()).strip()
             if status_callback:
                 status_callback("Restoring window")
             res = self.tools.windows.restore_window(target)
