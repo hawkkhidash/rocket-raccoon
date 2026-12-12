@@ -1095,6 +1095,129 @@ class RocketCoreAndToolsTest(unittest.TestCase):
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
         self.assertLess(elapsed_ms, 250.0)
 
+    def test_no_uncontrolled_search_permission_gate_and_10_normal_turns(self) -> None:
+        """Verify Search Permission Gate, NetMirror block, anti-recursion, and 10+ normal turns without searching."""
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        normal_messages = [
+            "Hey Rocket, how are you doing today?",
+            "I was watching a movie on NetMirror last night.",
+            "Tell me about GTA 6 and why people are hyped.",
+            "Who is Christopher Nolan?",
+            "Google Chrome is running a bit slow on my PC.",
+            "I'm thinking about buying a new gaming keyboard soon.",
+            "Do you like Spotify or YouTube Music better?",
+            "Explain what Python decorators do in simple words.",
+            "What do you think about Guardians of the Galaxy?",
+            "Try saying that again in a funnier way.",
+            "NetMirror keeps popping up in my head, weird right?",
+            "How much RAM do I have left?",
+        ]
+
+        # 1. Permission gate must reject ALL normal messages (even when mentioning apps/movies/sites/people/NetMirror)
+        for msg in normal_messages:
+            self.assertFalse(
+                self.ai.is_search_explicitly_requested(msg),
+                f"Expected Search Permission Gate=False for: {msg}",
+            )
+
+        # 2. Explicit search phrases must pass the Search Permission Gate
+        for explicit_msg in [
+            "Search the internet for gaming laptops",
+            "Look this up",
+            "Look up Python 3.12 release notes",
+            "Google python docs",
+            "What's the current weather in Tokyo?",
+        ]:
+            self.assertTrue(
+                self.ai.is_search_explicitly_requested(explicit_msg),
+                f"Expected Search Permission Gate=True for: {explicit_msg}",
+            )
+
+        # 3. 12 consecutive normal conversations with live-mocked LLM must NEVER invoke web_search or strip-fail
+        self.config.set_api_key("test-openai-key", provider="openai")
+        self.config.settings.api_provider = "openai"
+
+        seen_tools_per_turn: list[list[str]] = []
+
+        def fake_chat_normal(_client, **kwargs):
+            tools = [t["function"]["name"] for t in (kwargs.get("tools") or [])]
+            seen_tools_per_turn.append(tools)
+            return SimpleNamespace(
+                choices=[SimpleNamespace(message=SimpleNamespace(content="Just chatting, boss.", tool_calls=[]))]
+            )
+
+        with (
+            patch.object(self.ai, "_create_chat_completion", side_effect=fake_chat_normal),
+            patch.object(self.tools.web, "search") as m_web_search,
+            patch("tools.web_search.webbrowser.open") as m_wb_open,
+        ):
+            for msg in normal_messages:
+                resp = self.ai.process_message(msg)
+                self.assertNotIn("web_search", resp.used_tools)
+            m_web_search.assert_not_called()
+            m_wb_open.assert_not_called()
+
+        # web_search must have been stripped from LLM tool schemas on every non-search turn sent to LLM
+        self.assertTrue(len(seen_tools_per_turn) >= 10)
+        for tools_list in seen_tools_per_turn:
+            self.assertNotIn("web_search", tools_list)
+
+        # 4. NetMirror guard blocks unrequested NetMirror search/navigation even if forced
+        self.assertIsNotNone(
+            self.ai._validate_llm_tool_call("web_search", '{"query": "netmirror"}', "tell me about netmirror")
+        )
+        self.assertIsNotNone(
+            self.ai._validate_llm_tool_call("open_website", '{"url": "https://netmirror.living"}', "the office")
+        )
+        self.assertIsNotNone(
+            self.ai._validate_llm_tool_call(
+                "browser_control",
+                '{"action": "search_in_site", "query": "netmirror"}',
+                "I like watching movies",
+            )
+        )
+
+        # 5. Anti-recursion & max-1-search-per-request guard: search results cannot trigger a second search
+        def fake_recursive_search(_client, **kwargs):
+            round_tools = [t["function"]["name"] for t in (kwargs.get("tools") or [])]
+            if len(seen_tools_per_turn) == 0:
+                pass
+            if "web_search" in round_tools:
+                tc1 = SimpleNamespace(
+                    id="call_s1",
+                    function=SimpleNamespace(name="web_search", arguments='{"query": "gaming laptops"}'),
+                )
+                tc2 = SimpleNamespace(
+                    id="call_s2",
+                    function=SimpleNamespace(name="web_search", arguments='{"query": "gaming laptops best"}'),
+                )
+                return SimpleNamespace(
+                    choices=[SimpleNamespace(message=SimpleNamespace(content="", tool_calls=[tc1, tc2]))]
+                )
+            return SimpleNamespace(
+                choices=[SimpleNamespace(message=SimpleNamespace(content="Here is your single search result.", tool_calls=[]))]
+            )
+
+        with (
+            patch.object(self.ai, "_create_chat_completion", side_effect=fake_recursive_search),
+            patch.object(self.tools.web, "search", return_value={"ok": True, "results": [{"title": "Laptop"}]}) as m_s,
+        ):
+            rec_resp = self.ai._run_llm_loop("Search the internet for gaming laptops")
+        self.assertEqual(m_s.call_count, 1)
+        self.assertIn("single search result", rec_resp.text.lower())
+
+        # 6. Cancellation aborts pending web search before opening browser
+        self.tools.web.cancel_pending()
+        with patch("tools.web_search.webbrowser.open") as m_wb_cancel:
+            c_res = self.tools.web.search("cats", open_in_browser=True)
+        self.assertFalse(c_res["ok"])
+        self.assertTrue(c_res.get("cancelled"))
+        m_wb_cancel.assert_not_called()
+
+        self.config.set_api_key("", provider="openai")
+
 
 if __name__ == "__main__":
     unittest.main()

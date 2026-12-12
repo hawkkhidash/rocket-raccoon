@@ -537,15 +537,66 @@ class AIEngine:
     _TOOL_QUERY_STOPWORDS = frozenset(
         {"the", "and", "for", "with", "from", "into", "about", "this", "that", "your", "you", "web", "google", "search", "find", "open", "show", "look", "link"}
     )
+    _NETMIRROR_ALIASES = ("netmirror", "net mirror", "met mirror", "netmiror", "metmirror")
+    _EXPLICIT_SEARCH_PATTERNS = (
+        re.compile(r"\bsearch\s+(?:the\s+)?(?:internet|web|online|google)\b"),
+        re.compile(r"\bsearch\s+on\s+google\b"),
+        re.compile(r"\blook\s+(?:this|that|it)\s+up\b"),
+        re.compile(r"\blook\s+up\s+\S+"),
+        re.compile(r"\b(?:find|check)\s+(?:this|that|it|for\s+me)?\s*(?:on\s+google|online|on\s+the\s+(?:internet|web))\b"),
+        re.compile(r"\bbrowse\s+(?:the\s+)?(?:internet|web)\b"),
+        re.compile(r"^(?:please\s+)?search(?:\s+for)?\s+\S+"),
+        re.compile(r"\b(?:open|go\s+to|launch)\s+(?:youtube|google|amazon|wikipedia)\s+and\s+search\b"),
+        re.compile(r"\b(?:latest|today'?s|current|live|real[- ]?time)\s+(?:news|weather|forecast|score|scores|price|prices|stock|exchange\s+rate|updates?)\b"),
+        re.compile(r"\b(?:check|what'?s|what\s+is)\s+(?:the\s+)?(?:weather|forecast)\b"),
+    )
+    _MULTI_SEARCH_PATTERNS = (
+        re.compile(r"\band\s+(?:also\s+)?search\b"),
+        re.compile(r"\bsearch\s+both\b"),
+        re.compile(r"\bmultiple\s+search"),
+        re.compile(r"\bsearch\s+for\s+.+\s+and\s+.+\s+separately\b"),
+    )
+
+    @classmethod
+    def _strip_wake_prefix(cls, text: str) -> str:
+        low = (text or "").strip().lower()
+        return re.sub(r"^(?:hey\s+rocket[,\s]*|rocket[,\s]*)", "", low).strip()
+
+    @classmethod
+    def _contains_netmirror(cls, text: str) -> bool:
+        low = (text or "").lower()
+        return any(alias in low for alias in cls._NETMIRROR_ALIASES)
+
+    @classmethod
+    def is_search_explicitly_requested(cls, user_text: str) -> bool:
+        """Strict Search Permission Gate: True ONLY when the user explicitly requests online search/live info."""
+        cleaned = cls._strip_wake_prefix(user_text).strip(" .!?")
+        if not cleaned:
+            return False
+        if any(pat.search(cleaned) for pat in cls._EXPLICIT_SEARCH_PATTERNS):
+            return True
+        # Explicit "google <query>" command, excluding Google product names like "google chrome is slow"
+        if re.match(r"^google\s+(?:for\s+)?\S+", cleaned):
+            rest = re.sub(r"^google\s+(?:for\s+)?", "", cleaned)
+            first_word = rest.split()[0] if rest.split() else ""
+            if first_word not in {"chrome", "docs", "drive", "sheets", "slides", "maps", "meet", "calendar", "photos", "translate", "is", "was", "has"}:
+                return True
+        return False
+
+    @classmethod
+    def allows_multiple_searches(cls, user_text: str) -> bool:
+        cleaned = cls._strip_wake_prefix(user_text)
+        return any(pat.search(cleaned) for pat in cls._MULTI_SEARCH_PATTERNS)
 
     @classmethod
     def _validate_llm_tool_call(cls, fn_name: str, raw_arguments: str, user_text: str) -> str | None:
-        """Prevent the LLM from re-executing stale searches/opens from history on unrelated voice chatter."""
+        """Prevent unrequested web searches, NetMirror loops, and stale tool calls from history."""
         u_low = (user_text or "").strip().lower()
         if not u_low:
             return "Blocked tool execution on empty user text."
-        if any(tok in u_low for tok in ("again", "repeat", "redo", "same one", "retry")):
-            return None
+
+        is_repeat_req = any(tok in u_low for tok in ("again", "repeat", "redo", "same one", "retry"))
+        search_requested = cls.is_search_explicitly_requested(user_text)
 
         try:
             args = json.loads(raw_arguments) if raw_arguments else {}
@@ -558,6 +609,15 @@ class AIEngine:
 
         if fn_name == "web_search":
             q = str(args.get("query", "")).strip().lower()
+            if not search_requested:
+                return (
+                    f"Blocked unrequested web_search('{q}') because '{user_text}' "
+                    "did not explicitly request an internet search."
+                )
+            if cls._contains_netmirror(q) and not (cls._contains_netmirror(u_low) or is_repeat_req):
+                return f"Blocked automatic NetMirror search('{q}') because user did not request NetMirror."
+            if is_repeat_req:
+                return None
             q_tokens = {
                 t for t in re.findall(r"[a-z0-9]+", q) if len(t) >= 3 and t not in cls._TOOL_QUERY_STOPWORDS
             }
@@ -569,6 +629,10 @@ class AIEngine:
 
         if fn_name == "open_website":
             url = str(args.get("url", "")).strip().lower()
+            if cls._contains_netmirror(url) and not cls._contains_netmirror(u_low):
+                return f"Blocked automatic NetMirror navigation('{url}') because user did not request NetMirror."
+            if is_repeat_req and any(v in u_low for v in ("open", "launch", "visit", "go to", "website", "site")):
+                return None
             domain_tokens = {
                 t for t in re.findall(r"[a-z0-9]+", url)
                 if len(t) >= 3 and t not in {"http", "https", "www", "com", "org", "net", "search", "html"}
@@ -579,7 +643,23 @@ class AIEngine:
                         f"Blocked unrequested open_website('{url}') because '{user_text}' did not ask to open it."
                     )
 
+        if fn_name == "browser_control":
+            action = str(args.get("action", "")).strip().lower()
+            b_query = str(args.get("query", "")).strip().lower()
+            b_url = str(args.get("url", "")).strip().lower()
+            if action == "search_in_site" and not search_requested:
+                return (
+                    f"Blocked unrequested browser search('{b_query}') because '{user_text}' "
+                    "did not explicitly request searching."
+                )
+            if (cls._contains_netmirror(b_query) or cls._contains_netmirror(b_url)) and not (
+                cls._contains_netmirror(u_low) or is_repeat_req
+            ):
+                return "Blocked automatic NetMirror browser action because user did not request NetMirror."
+
         if fn_name == "open_app":
+            if is_repeat_req:
+                return None
             app = str(args.get("app_name_or_path", "")).strip().lower()
             a_tokens = {t for t in re.findall(r"[a-z0-9]+", app) if len(t) >= 3}
             if a_tokens and not (a_tokens & u_tokens):
@@ -727,7 +807,16 @@ class AIEngine:
                     else:
                         messages[-1] = {"role": "user", "content": prompt_txt}
 
-        tool_schemas = self.tools.get_openai_tools()
+        all_tools = self.tools.get_openai_tools()
+        search_allowed = self.is_search_explicitly_requested(user_text)
+        max_searches = 3 if (search_allowed and self.allows_multiple_searches(user_text)) else (1 if search_allowed else 0)
+        searches_executed = 0
+        seen_tool_calls: set[tuple[str, str]] = set()
+        tool_schemas = (
+            list(all_tools)
+            if search_allowed
+            else [t for t in all_tools if t.get("function", {}).get("name") != "web_search"]
+        )
         used_tools: list[str] = ["rocket_vision"] if vision_active else []
         screenshot_to_analyze: str = ""
         hint_key = f"{self.config.settings.api_provider}:{active_model}"
@@ -807,21 +896,41 @@ class AIEngine:
             ran_screen_action = False
             for tc in tool_calls:
                 if cancel_event and cancel_event.is_set():
+                    self.tools.web.cancel_pending()
                     return AIResponse(text="", used_tools=used_tools, online=True, cancelled=True)
                 fn_name = tc.function.name
-                blocked_reason = self._validate_llm_tool_call(fn_name, tc.function.arguments, user_text)
+                raw_args = tc.function.arguments or ""
+                is_search_call = fn_name == "web_search"
+                if fn_name == "browser_control":
+                    try:
+                        is_search_call = json.loads(raw_args).get("action") == "search_in_site"
+                    except Exception:
+                        pass
+
+                call_sig = (fn_name, raw_args.strip())
+                blocked_reason = self._validate_llm_tool_call(fn_name, raw_args, user_text)
+                if not blocked_reason and call_sig in seen_tool_calls:
+                    blocked_reason = f"Blocked recursive/duplicate call to '{fn_name}' in the same turn."
+                if not blocked_reason and is_search_call and searches_executed >= max_searches:
+                    blocked_reason = (
+                        "Search limit reached for this request (maximum 1 search unless explicitly asked for more)."
+                    )
+
                 if blocked_reason:
                     self.config.logger.warning("AI guard %s", blocked_reason)
                     result_dict = {"ok": False, "blocked": True, "error": blocked_reason}
                     result_json = json.dumps(result_dict, ensure_ascii=False)
                 else:
+                    seen_tool_calls.add(call_sig)
+                    if is_search_call:
+                        searches_executed += 1
                     if fn_name not in used_tools:
                         used_tools.append(fn_name)
                     if fn_name in _SCREEN_VERIFY_TOOLS:
                         ran_screen_action = True
                     if status_callback:
                         status_callback(f"Executing: {fn_name}")
-                    result_dict, result_json = self.tools.execute_tool_json(fn_name, tc.function.arguments)
+                    result_dict, result_json = self.tools.execute_tool_json(fn_name, raw_args)
                     if fn_name == "capture_screenshot" and result_dict.get("ok") and result_dict.get("analyze_with_vision"):
                         screenshot_to_analyze = result_dict.get("path", "")
 
@@ -832,6 +941,10 @@ class AIEngine:
                         "content": result_json,
                     }
                 )
+
+            # Once search budget is used, strip web_search so search results can never trigger another search
+            if searches_executed >= max_searches:
+                tool_schemas = [t for t in tool_schemas if t.get("function", {}).get("name") != "web_search"]
 
             # Live Vision verification step: capture updated screen after UI actions so Rocket sees & verifies result
             if vision_active and ran_screen_action and self.vision_service is not None and not screenshot_to_analyze:
@@ -1281,34 +1394,35 @@ class AIEngine:
             return AIResponse(text=res.get("error", "Could not find that link."), used_tools=["browser_control"], online=online, error=res.get("error", ""))
 
         # 14. Intelligent In-Site Search ("search for <q>" searches active YouTube/Google/Amazon/Wikipedia tab; explicit "google <q>" opens Google)
-        m_explicit_google = re.match(r"^(?:search\s+(?:on\s+)?google\s+(?:for\s+)?|google\s+)(.+)$", low_clean)
-        if m_explicit_google:
-            q = re.sub(r"\s+on\s+google$", "", m_explicit_google.group(1).strip()).strip(" .!?")
-            if q:
-                if status_callback:
-                    status_callback(f"Searching Google for {q}")
-                res = self.tools.web.search(q, open_in_browser=True)
-                if res.get("ok"):
-                    return AIResponse(text=f"Searching Google for `{q}`.", used_tools=["web_search"], online=online)
+        if self.is_search_explicitly_requested(low_clean):
+            m_explicit_google = re.match(r"^(?:search\s+(?:on\s+)?google\s+(?:for\s+)?|google\s+(?:for\s+)?)(.+)$", low_clean)
+            if m_explicit_google:
+                q = re.sub(r"\s+on\s+google$", "", m_explicit_google.group(1).strip()).strip(" .!?")
+                if q:
+                    if status_callback:
+                        status_callback(f"Searching Google for {q}")
+                    res = self.tools.web.search(q, open_in_browser=True)
+                    if res.get("ok"):
+                        return AIResponse(text=f"Searching Google for `{q}`.", used_tools=["web_search"], online=online)
 
-        m_site_search = re.match(r"^search(?:\s+the\s+web)?\s+(?:for\s+)?(.+)$", low_clean)
-        if m_site_search:
-            q = m_site_search.group(1).strip(" .!?")
-            if q:
-                if status_callback:
-                    status_callback(f"Searching for {q}")
-                res = self.tools.browser.search_in_active_site(q, preferred_site=self.reasoning.ctx.current_website)
-                if res.get("ok"):
-                    self.reasoning.ctx.previous_search_query = q
-                    if res.get("site"):
-                        self.reasoning.ctx.current_website = str(res["site"]).lower()
-                    note = f" ({res['note']})" if res.get("note") else ""
-                    return AIResponse(
-                        text=self.personality.format_tool_quip("site_search", site=res.get("site", "active site"), query=q) + note,
-                        used_tools=["browser_control"],
-                        online=online,
-                    )
-                return AIResponse(text=res.get("error", "Search failed."), used_tools=["browser_control"], online=online, error=res.get("error", ""))
+            m_site_search = re.match(r"^search(?:\s+the\s+web)?\s+(?:for\s+)?(.+)$", low_clean)
+            if m_site_search:
+                q = m_site_search.group(1).strip(" .!?")
+                if q:
+                    if status_callback:
+                        status_callback(f"Searching for {q}")
+                    res = self.tools.browser.search_in_active_site(q, preferred_site=self.reasoning.ctx.current_website)
+                    if res.get("ok"):
+                        self.reasoning.ctx.previous_search_query = q
+                        if res.get("site"):
+                            self.reasoning.ctx.current_website = str(res["site"]).lower()
+                        note = f" ({res['note']})" if res.get("note") else ""
+                        return AIResponse(
+                            text=self.personality.format_tool_quip("site_search", site=res.get("site", "active site"), query=q) + note,
+                            used_tools=["browser_control"],
+                            online=online,
+                        )
+                    return AIResponse(text=res.get("error", "Search failed."), used_tools=["browser_control"], online=online, error=res.get("error", ""))
 
         return None
 
@@ -1691,23 +1805,24 @@ class AIEngine:
                 online=online,
             )
 
-        # 6. Direct Google Search ("search for ...", "search google for ...", "google ...")
-        m_search = re.match(
-            r"^(?:search(?:\s+the\s+web|\s+on\s+google|\s+google)?\s+(?:for\s+)?|google\s+)(.+)$",
-            low_clean,
-        )
-        if m_search:
-            q = re.sub(r"\s+on\s+google$", "", m_search.group(1).strip()).strip(" .!?")
-            if q:
-                if status_callback:
-                    status_callback(f"Searching Google for {q}")
-                res = self.tools.web.search(q, open_in_browser=True)
-                if res.get("ok"):
-                    return AIResponse(
-                        text=f"Searching Google for `{q}`. Try not to fall down a Wikipedia rabbit hole.",
-                        used_tools=["web_search"],
-                        online=online,
-                    )
+        # 6. Direct Google Search ("search the internet for ...", "search for ...", "google <query>")
+        if self.is_search_explicitly_requested(low_clean):
+            m_search = re.match(
+                r"^(?:search(?:\s+the\s+web|\s+the\s+internet|\s+online|\s+on\s+google|\s+google)?\s+(?:for\s+)?|look\s+up\s+|google\s+(?:for\s+)?)(.+)$",
+                low_clean,
+            )
+            if m_search:
+                q = re.sub(r"\s+on\s+google$", "", m_search.group(1).strip()).strip(" .!?")
+                if q:
+                    if status_callback:
+                        status_callback(f"Searching Google for {q}")
+                    res = self.tools.web.search(q, open_in_browser=True)
+                    if res.get("ok"):
+                        return AIResponse(
+                            text=f"Searching Google for `{q}`. Try not to fall down a Wikipedia rabbit hole.",
+                            used_tools=["web_search"],
+                            online=online,
+                        )
 
         # 7. Plain screenshot capture (vision "look at my screen" still goes to cloud vision AI)
         if low_clean in ("take a screenshot", "take screenshot", "screenshot", "capture screen"):
@@ -1906,12 +2021,13 @@ class AIEngine:
                 return AIResponse(text=f"Created folder `{res['path']}`.", used_tools=["create_folder"], online=False)
             return AIResponse(text=res.get("error", "Could not create folder."), used_tools=["create_folder"], online=False)
 
-        # 10. Web search
-        m_search = re.match(r"(?:search(?:\s+the\s+web)?\s+for|google)\s+(.+)$", low_clean)
-        if m_search:
-            q = m_search.group(1).strip()
-            res = self.tools.web.search(q, open_in_browser=True)
-            return AIResponse(text=f"Opened web search for `{q}` in your browser.", used_tools=["web_search"], online=False)
+        # 10. Web search (only when explicitly requested)
+        if self.is_search_explicitly_requested(low_clean):
+            m_search = re.match(r"(?:search(?:\s+the\s+web|\s+the\s+internet|\s+online)?\s+for|look\s+up|google)\s+(.+)$", low_clean)
+            if m_search:
+                q = m_search.group(1).strip()
+                res = self.tools.web.search(q, open_in_browser=True)
+                return AIResponse(text=f"Opened web search for `{q}` in your browser.", used_tools=["web_search"], online=False)
 
         # 11. Casual greetings
         if any(g in low_clean for g in ("good morning", "hello", "hi", "hey")):
