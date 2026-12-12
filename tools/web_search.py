@@ -1,7 +1,8 @@
-"""Lightweight web search using DuckDuckGo HTML and optional browser launch."""
+"""Lightweight web search using Google browser launch and quick result lookup."""
 
 from __future__ import annotations
 
+import time
 import urllib.parse
 import webbrowser
 from typing import Any
@@ -13,10 +14,12 @@ from tools.permissions import PermissionGuard
 
 
 class WebSearchTool:
-    """Performs quick web searches and optionally opens search results in the browser."""
+    """Performs quick Google searches and optionally opens Google results in the browser."""
 
     def __init__(self, guard: PermissionGuard) -> None:
         self.guard = guard
+        self._last_browser_query: str = ""
+        self._last_browser_time: float = 0.0
 
     def search(self, query: str, max_results: int = 5, open_in_browser: bool = False) -> dict[str, Any]:
         q = (query or "").strip()
@@ -24,44 +27,53 @@ class WebSearchTool:
             return {"ok": False, "error": "Search query cannot be empty."}
 
         encoded = urllib.parse.quote_plus(q)
-        browser_url = f"https://duckduckgo.com/?q={encoded}"
+        browser_url = f"https://www.google.com/search?q={encoded}"
 
         if open_in_browser:
+            now = time.monotonic()
+            norm_q = " ".join(q.lower().split())
+            if norm_q == self._last_browser_query and (now - self._last_browser_time) < 4.0:
+                return {"ok": True, "query": q, "opened_url": browser_url, "deduped": True, "results": []}
+            self._last_browser_query = norm_q
+            self._last_browser_time = now
             webbrowser.open(browser_url)
-            self.guard.audit("web_search_browser", q, "success")
+            self.guard.audit("web_search_browser", q, "success", browser_url)
             return {"ok": True, "query": q, "opened_url": browser_url, "results": []}
 
         try:
             headers = {
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) RocketRaccoonAssistant/1.0"
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36"
             }
             with httpx.Client(timeout=10.0, follow_redirects=True) as client:
-                resp = client.post(
-                    "https://html.duckduckgo.com/html/",
-                    data={"q": q},
+                resp = client.get(
+                    "https://www.google.com/search",
+                    params={"q": q, "hl": "en"},
                     headers=headers,
                 )
                 resp.raise_for_status()
 
             soup = BeautifulSoup(resp.text, "html.parser")
             results: list[dict[str, str]] = []
-            for block in soup.select(".result"):
-                title_el = block.select_one(".result__a")
-                snippet_el = block.select_one(".result__snippet")
-                if not title_el:
+            for block in soup.select("div.g, div[data-sokoban-container]"):
+                title_el = block.select_one("h3")
+                link_el = block.select_one("a[href]")
+                snippet_el = block.select_one("div.VwiC3b, span.aCOpRe")
+                if not title_el or not link_el:
                     continue
-                href = title_el.get("href", "")
+                href = str(link_el.get("href", ""))
+                if not href.startswith("http"):
+                    continue
                 results.append(
                     {
                         "title": title_el.get_text(strip=True),
-                        "url": str(href),
+                        "url": href,
                         "snippet": snippet_el.get_text(" ", strip=True) if snippet_el else "",
                     }
                 )
                 if len(results) >= max_results:
                     break
 
-            self.guard.audit("web_search", q, "success", f"{len(results)} results")
+            self.guard.audit("web_search", q, "success", f"{len(results)} Google results")
             return {
                 "ok": True,
                 "query": q,
@@ -72,6 +84,6 @@ class WebSearchTool:
             self.guard.audit("web_search", q, "fallback_browser", str(exc))
             return {
                 "ok": False,
-                "error": f"Web search request failed ({exc}). You can open '{browser_url}' in your browser.",
+                "error": f"Google search request failed ({exc}). You can open '{browser_url}' in your browser.",
                 "browser_url": browser_url,
             }

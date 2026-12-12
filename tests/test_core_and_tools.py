@@ -571,6 +571,152 @@ class RocketCoreAndToolsTest(unittest.TestCase):
                 user32.DestroyWindow(hwnd)
             user32.UnregisterClassW(cls_name, hinst)
 
+    def test_browser_tab_controls_safety_and_intents(self) -> None:
+        from unittest.mock import patch
+
+        from tools import browser_control as bc
+        from voice.speech_to_text import clean_transcript_artifacts
+
+        # 1. STT homophone cleanup & standalone filler filtering
+        from voice.speech_to_text import _NOISE_BLIP_WORDS
+
+        self.assertIn("yeah", _NOISE_BLIP_WORDS)
+        self.assertEqual(clean_transcript_artifacts("close this tap"), "close this tab")
+        self.assertEqual(clean_transcript_artifacts("close all taps"), "close all tabs")
+        self.assertEqual(clean_transcript_artifacts("open a new tap"), "open a new tab")
+        self.assertEqual(clean_transcript_artifacts("switch to next tap"), "switch to next tab")
+
+        # 1b. Google-only web search & open_app("google") priority + duplicate search guard
+        with patch("tools.web_search.webbrowser.open") as m_wb:
+            s1 = self.tools.web.search("cats", open_in_browser=True)
+            s2 = self.tools.web.search("cats", open_in_browser=True)
+            self.assertTrue(s1["ok"])
+            self.assertEqual(s1["opened_url"], "https://www.google.com/search?q=cats")
+            self.assertNotIn("duckduckgo", s1["opened_url"].lower())
+            self.assertTrue(s2.get("deduped"))
+            m_wb.assert_called_once_with("https://www.google.com/search?q=cats")
+
+            resp_g = self.ai.process_message("google python docs")
+            self.assertIn("web_search", resp_g.used_tools)
+            m_wb.assert_called_with("https://www.google.com/search?q=python+docs")
+
+        with patch.object(self.tools.apps, "open_website", return_value={"ok": True, "url": "https://www.google.com"}) as m_site:
+            g_res = self.tools.apps.open_app("google")
+            self.assertTrue(g_res["ok"])
+            m_site.assert_called_once_with("https://www.google.com")
+
+        # 2. All 11 required natural browser commands route deterministically & never misuse close_app
+        with (
+            patch.object(self.tools.apps, "close_app") as m_kill_app,
+            patch.object(self.tools.windows, "close_window") as m_close_win,
+        ):
+            cases = [
+                ("Close this tab", "close_current_tab", {"ok": True, "browser": "Google Chrome"}),
+                ("Close Chrome", "close_browser", {"ok": True, "browser": "Google Chrome", "closed_windows": 1}),
+                ("Close the last tab", "close_last_tab", {"ok": True, "browser": "Google Chrome"}),
+                ("Close all tabs", "close_all_tabs", {"ok": True, "browser": "Google Chrome", "closed_count": 3}),
+                ("Switch to the next tab", "next_tab", {"ok": True, "browser": "Google Chrome"}),
+                ("Go to the previous tab", "previous_tab", {"ok": True, "browser": "Google Chrome"}),
+                ("Reopen the closed tab", "reopen_closed_tab", {"ok": True, "browser": "Google Chrome"}),
+                ("Open a new tab", "open_new_tab", {"ok": True, "browser": "Google Chrome"}),
+                ("Refresh this tab", "refresh_tab", {"ok": True, "browser": "Google Chrome"}),
+                ("Go back", "go_back", {"ok": True, "browser": "Google Chrome"}),
+                ("Go forward", "go_forward", {"ok": True, "browser": "Google Chrome"}),
+            ]
+            for prompt, method_name, mock_ret in cases:
+                with patch.object(self.tools.browser, method_name, return_value=mock_ret) as m_fn:
+                    resp = self.ai.process_message(prompt)
+                    m_fn.assert_called_once()
+                    self.assertIn("browser_control", resp.used_tools)
+            m_kill_app.assert_not_called()
+            m_close_win.assert_not_called()
+
+        # 3. Last-tab protection + multi-tab chords + close_all_tabs confirmation inside BrowserController
+        fake_win = {"hwnd": 999999, "title": "YouTube - Google Chrome", "process": "chrome.exe", "minimized": False}
+        sent_chords: list[tuple[int, ...]] = []
+        self.tools.browser._user32 = type(
+            "FakeUser32",
+            (),
+            {"IsWindow": staticmethod(lambda _h: True), "GetForegroundWindow": staticmethod(lambda: 999999)},
+        )()
+
+        with (
+            patch.object(self.tools.browser, "_find_browser_window", return_value=(fake_win, "")),
+            patch.object(self.tools.browser, "_focus_browser", return_value=True),
+            patch.object(self.tools.browser, "_send_chord", side_effect=lambda *vks: sent_chords.append(vks)),
+            patch.object(self.tools.browser, "_select_tab_uia", return_value=True),
+            patch("tools.browser_control.time.sleep"),
+        ):
+            # Single tab open -> MUST open New Tab (Ctrl+T) before Ctrl+W so Chrome stays alive
+            sent_chords.clear()
+            with patch.object(
+                self.tools.browser,
+                "_inspect_tabs_uia",
+                return_value=[{"index": 1, "name": "YouTube", "selected": True}],
+            ):
+                res_single = self.tools.browser.close_current_tab()
+            self.assertTrue(res_single["ok"])
+            self.assertEqual(sent_chords[0], (bc._VK_CONTROL, bc._VK_T))
+            self.assertEqual(sent_chords[1], (bc._VK_CONTROL, bc._VK_W))
+
+            # Multiple tabs open -> sends Ctrl+W cleanly, and close_last_tab sends Ctrl+9 then Ctrl+W
+            sent_chords.clear()
+            multi_tabs = [
+                {"index": 1, "name": "Google", "selected": True},
+                {"index": 2, "name": "GitHub", "selected": False},
+                {"index": 3, "name": "Docs", "selected": False},
+            ]
+            with patch.object(self.tools.browser, "_inspect_tabs_uia", return_value=multi_tabs):
+                res_multi = self.tools.browser.close_current_tab()
+                self.assertTrue(res_multi["ok"])
+                self.assertEqual(sent_chords, [(bc._VK_CONTROL, bc._VK_W)])
+
+                sent_chords.clear()
+                res_last = self.tools.browser.close_last_tab()
+                self.assertTrue(res_last["ok"])
+                self.assertEqual(sent_chords, [(bc._VK_CONTROL, bc._VK_9), (bc._VK_CONTROL, bc._VK_W)])
+
+            # close_all_tabs MUST require confirmation first
+            sent_chords.clear()
+            self.tools.guard.set_confirm_callback(lambda _req: False)
+            with patch.object(self.tools.browser, "_inspect_tabs_uia", return_value=multi_tabs):
+                res_denied = self.tools.browser.close_all_tabs()
+            self.assertFalse(res_denied["ok"])
+            self.assertTrue(res_denied.get("cancelled"))
+            self.assertEqual(sent_chords, [])
+
+            # When confirmed, opens New Tab + closes original tabs safely
+            confirm_reqs: list[ConfirmationRequest] = []
+
+            def _approve_all(req: ConfirmationRequest) -> bool:
+                confirm_reqs.append(req)
+                return True
+
+            self.tools.guard.set_confirm_callback(_approve_all)
+            new_tab = [{"index": 4, "name": "New Tab", "selected": True}]
+            tab_seq = [
+                multi_tabs,
+                multi_tabs + new_tab,
+                multi_tabs[1:] + new_tab,
+                multi_tabs[2:] + new_tab,
+                new_tab,
+            ]
+            with patch.object(self.tools.browser, "_inspect_tabs_uia", side_effect=tab_seq):
+                res_all = self.tools.browser.close_all_tabs()
+            self.assertTrue(res_all["ok"])
+            self.assertTrue(any(r.action == "close_all_tabs" for r in confirm_reqs))
+            self.assertEqual(res_all["closed_count"], 3)
+            self.assertEqual(sent_chords[0], (bc._VK_CONTROL, bc._VK_T))
+
+            # ToolRegistry OpenAI dispatcher works for all navigation actions
+            with patch.object(self.tools.browser, "_inspect_tabs_uia", return_value=multi_tabs):
+                self.assertTrue(self.tools.execute_tool("browser_control", {"action": "next_tab"})["ok"])
+                self.assertTrue(self.tools.execute_tool("browser_control", {"action": "previous_tab"})["ok"])
+                self.assertTrue(self.tools.execute_tool("browser_control", {"action": "reopen_closed_tab"})["ok"])
+                self.assertTrue(self.tools.execute_tool("browser_control", {"action": "refresh_tab"})["ok"])
+                self.assertTrue(self.tools.execute_tool("browser_control", {"action": "go_back"})["ok"])
+                self.assertTrue(self.tools.execute_tool("browser_control", {"action": "go_forward"})["ok"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -555,6 +555,153 @@ class AIEngine:
             return True
         return t in {"desktop", "downloads", "download", "documents", "document", "pictures", "photos", "videos", "music", "home"}
 
+    def _try_browser_intent(
+        self,
+        low_clean: str,
+        status_callback: Callable[[str], None] | None = None,
+        online: bool = True,
+    ) -> AIResponse | None:
+        """Deterministic intent classifier for browser tab, navigation, and safe explicit Chrome closing."""
+
+        def _respond(
+            tool_res: dict[str, Any],
+            quip_cat: str,
+            tool_label: str = "browser_control",
+            **quip_kwargs: str,
+        ) -> AIResponse:
+            if tool_res.get("ok"):
+                return AIResponse(
+                    text=self.personality.format_tool_quip(quip_cat, **quip_kwargs),
+                    used_tools=[tool_label],
+                    online=online,
+                )
+            return AIResponse(
+                text=tool_res.get("error", f"Browser action '{quip_cat}' failed."),
+                used_tools=[tool_label],
+                online=online,
+                error="" if tool_res.get("cancelled") else tool_res.get("error", ""),
+            )
+
+        # 1. Close ALL tabs (ALWAYS requires explicit confirmation inside close_all_tabs)
+        if re.match(r"^close\s+(?:all|every)(?:\s+open|\s+browser|\s+chrome|\s+edge)?\s+tabs?(?:\s+please)?$", low_clean):
+            if status_callback:
+                status_callback("Requesting confirmation to close tabs")
+            res = self.tools.browser.close_all_tabs()
+            return _respond(
+                res,
+                "close_all_tabs",
+                count=str(res.get("closed_count", "all")),
+                browser=res.get("browser", "Chrome"),
+            )
+
+        # 2. Close the LAST / most recently opened tab
+        if re.match(
+            r"^close\s+(?:the\s+)?(?:last|newest|latest|most\s+recent(?:ly\s+opened)?)\s+tab(?:\s+please)?$",
+            low_clean,
+        ):
+            if status_callback:
+                status_callback("Closing last tab")
+            res = self.tools.browser.close_last_tab()
+            return _respond(res, "close_last_tab")
+
+        # 3. Close THIS / current / active tab (NEVER closes the browser app itself)
+        if re.match(r"^close\s+(?:this|the|current|active)?\s*tab(?:\s+please)?$", low_clean):
+            if status_callback:
+                status_callback("Closing active tab")
+            res = self.tools.browser.close_current_tab()
+            return _respond(res, "close_tab")
+
+        # 4. Explicit close browser app ("Close Chrome", "Quit Chrome", "Close Edge", "Close Firefox")
+        m_cb = re.match(
+            r"^(?:close|quit|exit)\s+(?:google\s+chrome|chrome|microsoft\s+edge|edge|firefox|brave|opera|vivaldi)$",
+            low_clean,
+        )
+        if m_cb:
+            browser_word = re.sub(r"^(?:close|quit|exit)\s+", "", low_clean).strip()
+            if status_callback:
+                status_callback(f"Closing {browser_word}")
+            res = self.tools.browser.close_browser(browser_word)
+            return _respond(res, "close_browser", browser=res.get("browser", browser_word.title()))
+
+        # 5. Reopen closed tab ("Reopen the closed tab", "Restore closed tab", "Undo close tab")
+        if re.match(
+            r"^(?:reopen|restore|bring\s+back|undo\s+close)\s+(?:the\s+|my\s+)?(?:last\s+)?closed\s+tab$",
+            low_clean,
+        ) or low_clean in ("reopen tab", "reopen the tab", "reopen last tab", "undo close tab"):
+            if status_callback:
+                status_callback("Reopening closed tab")
+            res = self.tools.browser.reopen_closed_tab()
+            return _respond(res, "reopen_tab")
+
+        # 6. Switch to NEXT tab ("Switch to the next tab", "Next tab", "Go to next tab")
+        if re.match(r"^(?:(?:switch|go|move)\s+(?:to\s+)?)?(?:the\s+)?next\s+tab$", low_clean):
+            if status_callback:
+                status_callback("Switching to next tab")
+            res = self.tools.browser.next_tab()
+            return _respond(res, "next_tab")
+
+        # 7. Go to PREVIOUS tab ("Go to the previous tab", "Previous tab", "Switch to previous tab")
+        if re.match(r"^(?:(?:switch|go|move)\s+(?:to\s+)?)?(?:the\s+)?(?:previous|prev|prior)\s+tab$", low_clean):
+            if status_callback:
+                status_callback("Switching to previous tab")
+            res = self.tools.browser.previous_tab()
+            return _respond(res, "previous_tab")
+
+        # 8. Open a NEW tab ("Open a new tab", "Open new tab", "New tab")
+        if re.match(r"^(?:open\s+(?:a\s+|another\s+)?)?new\s+tab$", low_clean):
+            if status_callback:
+                status_callback("Opening new tab")
+            res = self.tools.browser.open_new_tab()
+            return _respond(res, "new_tab")
+
+        # 9. Refresh THIS tab / page ("Refresh this tab", "Reload this tab", "Refresh the page")
+        if re.match(r"^(?:refresh|reload)(?:\s+(?:this|the|current|active))?(?:\s+(?:tab|page))?$", low_clean):
+            if status_callback:
+                status_callback("Refreshing tab")
+            res = self.tools.browser.refresh_tab()
+            return _respond(res, "refresh_tab")
+
+        # 10. Navigate Back / Forward ("Go back", "Go forward", "Previous page", "Next page")
+        if re.match(r"^(?:go\s+back(?:\s+a\s+page)?|navigate\s+back|back\s+a\s+page|previous\s+page)$", low_clean):
+            if status_callback:
+                status_callback("Navigating back")
+            res = self.tools.browser.go_back()
+            return _respond(res, "go_back")
+
+        if re.match(r"^(?:go\s+forward(?:\s+a\s+page)?|navigate\s+forward|forward\s+a\s+page|next\s+page)$", low_clean):
+            if status_callback:
+                status_callback("Navigating forward")
+            res = self.tools.browser.go_forward()
+            return _respond(res, "go_forward")
+
+        # 11. List or switch named tab ("List tabs", "Switch to tab 2")
+        if low_clean in ("list tabs", "list open tabs", "show open tabs", "what tabs are open"):
+            res = self.tools.browser.list_tabs()
+            if res.get("ok"):
+                tabs = res.get("tabs") or []
+                if tabs:
+                    preview = ", ".join(f"{t['index']}. {t['name']}" for t in tabs[:8])
+                    return AIResponse(
+                        text=f"{res.get('browser', 'Browser')} has {len(tabs)} tab(s): {preview}",
+                        used_tools=["browser_control"],
+                        online=online,
+                    )
+                return AIResponse(
+                    text=f"Active {res.get('browser', 'browser')} window: `{res.get('active_window_title', 'Unknown')}`.",
+                    used_tools=["browser_control"],
+                    online=online,
+                )
+            return AIResponse(text=res.get("error", "No browser open."), used_tools=["browser_control"], online=online)
+
+        m_tab_sw = re.match(r"^(?:switch|go)\s+to\s+tab\s+(.+)$", low_clean)
+        if m_tab_sw:
+            res = self.tools.browser.switch_to_tab(m_tab_sw.group(1).strip())
+            if res.get("ok"):
+                return AIResponse(text=f"Switched to tab `{res.get('active_tab') or m_tab_sw.group(1).strip()}`.", used_tools=["browser_control"], online=online)
+            return AIResponse(text=res.get("error", "Could not switch tab."), used_tools=["browser_control"], online=online, error=res.get("error", ""))
+
+        return None
+
     def _try_window_intent(
         self,
         low_clean: str,
@@ -721,7 +868,12 @@ class AIEngine:
         if any(sep in low_clean for sep in (" and ", " then ", " because ", " why ", " how ")):
             return None
 
-        # 0. Dedicated Window Control Intents (Minimize/Maximize/Restore/Switch/Hide/Close Window)
+        # 0. Dedicated Browser Tab & Navigation Intents (BEFORE window/close_app intents!)
+        brw_resp = self._try_browser_intent(low_clean, status_callback=status_callback, online=online)
+        if brw_resp is not None:
+            return brw_resp
+
+        # 0b. Dedicated Window Control Intents (Minimize/Maximize/Restore/Switch/Hide/Close Window)
         win_resp = self._try_window_intent(low_clean, status_callback=status_callback, online=online)
         if win_resp is not None:
             return win_resp
@@ -918,7 +1070,25 @@ class AIEngine:
                 online=online,
             )
 
-        # 6. Plain screenshot capture (vision "look at my screen" still goes to cloud vision AI)
+        # 6. Direct Google Search ("search for ...", "search google for ...", "google ...")
+        m_search = re.match(
+            r"^(?:search(?:\s+the\s+web|\s+on\s+google|\s+google)?\s+(?:for\s+)?|google\s+)(.+)$",
+            low_clean,
+        )
+        if m_search:
+            q = re.sub(r"\s+on\s+google$", "", m_search.group(1).strip()).strip(" .!?")
+            if q:
+                if status_callback:
+                    status_callback(f"Searching Google for {q}")
+                res = self.tools.web.search(q, open_in_browser=True)
+                if res.get("ok"):
+                    return AIResponse(
+                        text=f"Searching Google for `{q}`. Try not to fall down a Wikipedia rabbit hole.",
+                        used_tools=["web_search"],
+                        online=online,
+                    )
+
+        # 7. Plain screenshot capture (vision "look at my screen" still goes to cloud vision AI)
         if low_clean in ("take a screenshot", "take screenshot", "screenshot", "capture screen"):
             res = self.tools.screenshot.capture()
             if res.get("ok"):
@@ -940,7 +1110,12 @@ class AIEngine:
         # Strip optional wake prefix
         low_clean = re.sub(r"^(hey\s+rocket[,\s]*|rocket[,\s]*)", "", low).strip().rstrip(".!?")
 
-        # 0. Dedicated Window Control Intents
+        # 0. Dedicated Browser Tab & Navigation Intents
+        brw_resp = self._try_browser_intent(low_clean, status_callback=None, online=False)
+        if brw_resp is not None:
+            return brw_resp
+
+        # 0b. Dedicated Window Control Intents
         win_resp = self._try_window_intent(low_clean, status_callback=None, online=False)
         if win_resp is not None:
             return win_resp

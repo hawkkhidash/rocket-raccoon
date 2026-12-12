@@ -28,7 +28,7 @@ VOSK_SMALL_EN_NAME = "vosk-model-small-en-us-0.15"
 VOSK_ACCURATE_EN_URL = "https://alphacephei.com/vosk/models/vosk-model-en-us-0.22-lgraph.zip"
 VOSK_ACCURATE_EN_NAME = "vosk-model-en-us-0.22-lgraph"
 
-_NOISE_BLIP_WORDS = {"huh", "uh", "um", "hm", "hmm", "ah", "oh", "eh", "mhm", "the"}
+_NOISE_BLIP_WORDS = {"huh", "uh", "uhh", "um", "umm", "hm", "hmm", "ah", "oh", "eh", "mhm", "the", "yeah", "yep", "yup"}
 
 # Directed stop phrases always trigger interrupt even if TTS recently spoke a common word like "stop"/"wait"
 DIRECTED_STOP_PHRASES = (
@@ -175,6 +175,10 @@ _STT_HOMOPHONE_PHRASES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bopen\s+down\s*load\b", re.I), "open downloads"),
     (re.compile(r"\b(?:many\s+mice|mini\s+mice|minnie\s+mice)\b", re.I), "minimize"),
     (re.compile(r"\b(?:max\s+i\s+mice|maxi\s+mice|maximus)\b", re.I), "maximize"),
+    (re.compile(r"\b(close\s+(?:this|the|last|the\s+last|current|active)\s+)(?:tap|dab|cab)\b", re.I), r"\1tab"),
+    (re.compile(r"\b(close\s+all\s+)(?:taps|dabs|cabs)\b", re.I), r"\1tabs"),
+    (re.compile(r"\b((?:next|previous|new|closed|reopen\s+(?:the\s+)?closed|refresh\s+(?:this|the)|reload\s+(?:this|the))\s+)(?:tap|dab|cab)\b", re.I), r"\1tab"),
+    (re.compile(r"\bclose\s+(?:groom|comb|crump|crum)\b", re.I), "close chrome"),
 )
 
 
@@ -790,12 +794,15 @@ class SpeechToTextEngine:
 
                         if not is_voiced and hangover_frames <= 0:
                             # Cleanly finalize and Reset() so half-phrases never concatenate into the next command!
-                            final_res = clean_transcript_artifacts(json.loads(rec.FinalResult()).get("text", "").strip())
+                            raw_final_dict = json.loads(rec.FinalResult())
+                            final_conf = extract_vosk_confidence(raw_final_dict)
+                            final_res = clean_transcript_artifacts(raw_final_dict.get("text", "").strip())
                             rec.Reset()
                             partial_stability.clear()
                             if on_partial:
                                 on_partial("")
-                            if final_res and voiced_frames >= 3 and _meaningful_tokens(final_res):
+                            final_tokens = _meaningful_tokens(final_res)
+                            if final_res and voiced_frames >= 3 and final_tokens and final_conf >= 0.42:
                                 if not (tts_active and not mid_utterance_barge_in and is_tts_self_echo(final_res, tts_words)):
                                     if on_final:
                                         on_final(final_res)

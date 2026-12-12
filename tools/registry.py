@@ -8,6 +8,7 @@ from typing import Any
 from core.config import ConfigManager
 from core.memory import MemoryStore
 from tools.app_control import AppController
+from tools.browser_control import BrowserController
 from tools.file_manager import FileManager
 from tools.permissions import PermissionGuard
 from tools.screenshot import ScreenshotTool
@@ -25,6 +26,7 @@ class ToolRegistry:
         self.guard = PermissionGuard(config, memory)
         self.apps = AppController(self.guard, memory)
         self.windows = WindowController(self.guard)
+        self.browser = BrowserController(self.guard, self.windows, self.apps)
         self.system = SystemController(self.guard)
         self.files = FileManager(self.guard)
         self.screenshot = ScreenshotTool(self.guard, config.screenshots_dir)
@@ -178,6 +180,54 @@ class ToolRegistry:
                             "url": {"type": "string", "description": "Website URL (http/https)."}
                         },
                         "required": ["url"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "browser_control",
+                    "description": (
+                        "Control browser tabs and navigation cleanly (Chrome, Edge, Brave, Firefox, Opera). "
+                        "Use 'close_current_tab' for 'close this tab' (NEVER close_app/close_window for tabs), "
+                        "'close_last_tab' for closing the rightmost/most recently opened tab, "
+                        "'close_all_tabs' (with confirmation) for closing all open tabs, "
+                        "'next_tab', 'previous_tab', 'reopen_closed_tab', 'open_new_tab', "
+                        "'refresh_tab', 'go_back', 'go_forward', 'list_tabs', 'switch_to_tab', "
+                        "or 'close_browser' ONLY when user explicitly says 'Close Chrome' / quit the browser."
+                    ),
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "action": {
+                                "type": "string",
+                                "enum": [
+                                    "close_current_tab",
+                                    "close_last_tab",
+                                    "close_all_tabs",
+                                    "next_tab",
+                                    "previous_tab",
+                                    "reopen_closed_tab",
+                                    "open_new_tab",
+                                    "refresh_tab",
+                                    "go_back",
+                                    "go_forward",
+                                    "list_tabs",
+                                    "switch_to_tab",
+                                    "close_browser",
+                                ],
+                                "description": "Browser tab or navigation action to perform.",
+                            },
+                            "target": {
+                                "type": "string",
+                                "description": "Optional URL for open_new_tab or tab name/number for switch_to_tab.",
+                            },
+                            "browser": {
+                                "type": "string",
+                                "description": "Optional browser hint (e.g. 'chrome', 'edge', 'firefox', 'brave').",
+                            },
+                        },
+                        "required": ["action"],
                     },
                 },
             },
@@ -476,7 +526,10 @@ class ToolRegistry:
                 "type": "function",
                 "function": {
                     "name": "web_search",
-                    "description": "Search the web for information and optionally open the search in the browser.",
+                    "description": (
+                        "Search Google for information and optionally open Google search in the browser "
+                        "(ONLY open Google https://www.google.com/search?q=... — NEVER open DuckDuckGo)."
+                    ),
                     "parameters": {
                         "type": "object",
                         "properties": {
@@ -531,6 +584,37 @@ class ToolRegistry:
                 return {"ok": True, "apps": self.apps.search_apps(str(args.get("query", "")))}
             if name == "open_website":
                 return self.apps.open_website(str(args.get("url", "")))
+            if name == "browser_control":
+                act = str(args.get("action", "")).strip()
+                tgt = str(args.get("target", "")).strip()
+                brw = str(args.get("browser", "")).strip()
+                if act == "close_current_tab":
+                    return self.browser.close_current_tab(browser=brw)
+                if act == "close_last_tab":
+                    return self.browser.close_last_tab(browser=brw)
+                if act == "close_all_tabs":
+                    return self.browser.close_all_tabs(browser=brw)
+                if act == "next_tab":
+                    return self.browser.next_tab(browser=brw)
+                if act == "previous_tab":
+                    return self.browser.previous_tab(browser=brw)
+                if act == "reopen_closed_tab":
+                    return self.browser.reopen_closed_tab(browser=brw)
+                if act == "open_new_tab":
+                    return self.browser.open_new_tab(url=tgt, browser=brw)
+                if act == "refresh_tab":
+                    return self.browser.refresh_tab(browser=brw)
+                if act == "go_back":
+                    return self.browser.go_back(browser=brw)
+                if act == "go_forward":
+                    return self.browser.go_forward(browser=brw)
+                if act == "list_tabs":
+                    return self.browser.list_tabs(browser=brw)
+                if act == "switch_to_tab":
+                    return self.browser.switch_to_tab(target=tgt, browser=brw)
+                if act == "close_browser":
+                    return self.browser.close_browser(browser_name=brw or tgt or "chrome")
+                return {"ok": False, "error": f"Unknown browser_control action '{act}'."}
             if name == "get_system_info":
                 return self.system.get_system_info()
             if name == "get_resource_usage":

@@ -187,18 +187,18 @@ class AppController:
         if lower in apps:
             return self._launch_target(query, apps[lower])
 
-        # Substring match (prefer shortest clean match, e.g., "chrome" -> "google chrome")
-        substring_matches = [k for k in apps if lower in k]
-        if substring_matches:
-            best = min(substring_matches, key=len)
-            return self._launch_target(best, apps[best])
-
-        # Known URI / built-in Windows apps & popular sites
+        # Known URI / built-in Windows apps & popular sites (check BEFORE substring match so "google" opens Google, not "Google Chrome")
         if lower in URI_APPS:
             target = URI_APPS[lower]
             if target.startswith("https://"):
                 return self.open_website(target)
             return self._launch_target(lower, target)
+
+        # Substring match (prefer shortest clean match, e.g., "chrome" -> "google chrome")
+        substring_matches = [k for k in apps if lower in k]
+        if substring_matches:
+            best = min(substring_matches, key=len)
+            return self._launch_target(best, apps[best])
 
         # System PATH executable lookup
         which_hit = shutil.which(lower if lower.endswith(".exe") else f"{lower}.exe")

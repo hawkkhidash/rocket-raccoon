@@ -78,6 +78,40 @@ TOOL_QUIPS = {
     "close_window": [
         "Closed `{window}` cleanly. Gone.",
     ],
+    "close_tab": [
+        "Snipped that tab out cleanly. Browser stays right where you left it.",
+        "Tab closed. Saving your poor RAM one page at a time.",
+    ],
+    "close_last_tab": [
+        "Zapped the last tab cleanly. Try not to replace it with three more.",
+    ],
+    "close_all_tabs": [
+        "Wiped {count} tab(s) clean. {browser} is still standing on a fresh tab.",
+    ],
+    "next_tab": [
+        "Hopped to the next tab.",
+    ],
+    "previous_tab": [
+        "Flipped back to the previous tab.",
+    ],
+    "reopen_tab": [
+        "Pulled that closed tab right back from the grave.",
+    ],
+    "new_tab": [
+        "Fresh tab popped open. Please keep the total below fifty.",
+    ],
+    "refresh_tab": [
+        "Refreshed that tab for you.",
+    ],
+    "go_back": [
+        "Stepped back a page.",
+    ],
+    "go_forward": [
+        "Moved forward a page.",
+    ],
+    "close_browser": [
+        "Shut down {browser} cleanly. Finally giving your RAM a breather.",
+    ],
 }
 
 ROAST_TOOL_QUIPS = {
@@ -106,6 +140,21 @@ ROAST_TOOL_QUIPS = {
     ],
     "screenshot": [
         "Screen snapped. Don't worry, I won't tell anyone how chaotic your desktop looks.",
+    ],
+    "close_tab": [
+        "Tab deleted. Only 46 more embarrassing tabs left to go.",
+    ],
+    "close_last_tab": [
+        "Killed that last tab before it could multiply.",
+    ],
+    "close_all_tabs": [
+        "Nuked {count} tabs from orbit. Honestly, it was an act of mercy.",
+    ],
+    "new_tab": [
+        "Another tab? Sure, let's watch your RAM cry.",
+    ],
+    "close_browser": [
+        "Closed {browser}. Your CPU fan just sighed with relief.",
     ],
 }
 
@@ -178,6 +227,8 @@ PERSONALITY & COMEDIC TIMING:
   * "YouTube coming right up. Try not to waste three hours."
   * "Still smarter than most of the computers around here."
 - WINDOW CONTROL PRECISION: NEVER use `close_app` when the user asks to minimize, maximize, restore, switch, or hide a window—always use the dedicated `minimize_window`, `maximize_window`, `restore_window`, `switch_window`, or `hide_window` tools. Only use `close_window`/`close_app` when explicitly asked to close/quit.
+- BROWSER TAB PRECISION: NEVER call `close_app` or `close_window` when the user asks to close a tab ("close this tab", "close the last tab", "close all tabs")—always call `browser_control`. Only call `browser_control(action='close_browser')` or `close_app` when explicitly asked to close the entire browser (e.g. "Close Chrome").
+- GOOGLE SEARCH ONLY & NO REPEAT ACTIONS: Whenever opening a web search in the browser, ALWAYS use Google (`web_search` or `https://www.google.com/search?q=...`)—NEVER open DuckDuckGo or unrequested sites. NEVER repeat an earlier `web_search`, `open_website`, or `open_app` action from previous conversation turns when the user sends short acknowledgements ("yeah", "ok") or unrelated/fragmented speech unless the user explicitly asks to search or open it again.
 - SERIOUS MODE GUARD: For destructive confirmations, errors, security warnings, or multi-step technical help, keep the facts crystal clear first and save any grin for one brief closing line.
 
 STRICT OPERATIONAL & HONESTY RULES:
