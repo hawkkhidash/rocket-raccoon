@@ -16,6 +16,7 @@ from core.conversation import ConversationManager
 from core.memory import MemoryStore
 from core.personality import PersonalityEngine
 from tools.registry import ToolRegistry
+from voice.speech_to_text import clean_transcript_artifacts
 
 
 @dataclass
@@ -53,6 +54,7 @@ class AIEngine:
         self._client_cache_key: tuple[str, str, str, float] | None = None
         self._client_instance: OpenAI | None = None
         self._supports_reasoning_hint: dict[str, bool] = {}
+        self._conv_lock = threading.RLock()
 
     def _resolve_vision_model(self) -> str | None:
         """Return the vision model: explicit override, else a vision-capable model from the provider preset."""
@@ -219,17 +221,19 @@ class AIEngine:
         cancel_event: threading.Event | None = None,
     ) -> AIResponse:
         """Process a user prompt via cloud LLM + tools, or fall back to local command brain."""
-        cleaned = (user_text or "").strip()
+        cleaned = clean_transcript_artifacts((user_text or "").strip())
         if not cleaned:
             return AIResponse(text="Say something first, boss. I'm good, not psychic.", online=self.last_connection_ok)
 
-        self.conversation.append_user_message(cleaned)
+        with self._conv_lock:
+            self.conversation.append_user_message(cleaned)
 
         has_creds = self.config.has_api_credentials()
         fast_resp = self._try_fast_local_command(cleaned, status_callback=status_callback, online=has_creds)
         if fast_resp is not None:
             if not (cancel_event and cancel_event.is_set()):
-                self.conversation.append_assistant_message(fast_resp.text)
+                with self._conv_lock:
+                    self.conversation.append_assistant_message(fast_resp.text)
             return fast_resp
 
         if not has_creds:
@@ -237,7 +241,8 @@ class AIEngine:
             self.last_status_message = "Offline (API key missing)"
             resp = self._local_fallback(cleaned, reason="No API key configured")
             if not (cancel_event and cancel_event.is_set()):
-                self.conversation.append_assistant_message(resp.text)
+                with self._conv_lock:
+                    self.conversation.append_assistant_message(resp.text)
             return resp
 
         try:
@@ -246,7 +251,8 @@ class AIEngine:
                 return AIResponse(text="", online=self.last_connection_ok, cancelled=True)
             self.last_connection_ok = True
             self.last_status_message = f"Online ({self.config.settings.model})"
-            self.conversation.append_assistant_message(resp.text)
+            with self._conv_lock:
+                self.conversation.append_assistant_message(resp.text)
             return resp
         except InterruptedError:
             return AIResponse(text="", online=self.last_connection_ok, cancelled=True)
@@ -361,6 +367,26 @@ class AIEngine:
                 screenshot_path=shot_path,
             )
 
+    def _build_clean_llm_history(self, current_user_text: str) -> list[dict[str, str]]:
+        """Ensure strict user/assistant alternation ending on a user turn (required by Gemini)."""
+        with self._conv_lock:
+            raw = self.conversation.get_llm_history()[-12:]
+        cleaned: list[dict[str, str]] = []
+        for entry in raw:
+            role = entry.get("role", "")
+            content = (entry.get("content") or "").strip()
+            if role not in ("user", "assistant") or not content:
+                continue
+            if cleaned and cleaned[-1]["role"] == role:
+                cleaned[-1] = {"role": role, "content": f"{cleaned[-1]['content']}\n{content}"}
+            else:
+                cleaned.append({"role": role, "content": content})
+        while cleaned and cleaned[-1]["role"] != "user":
+            cleaned.pop()
+        if not cleaned:
+            cleaned.append({"role": "user", "content": current_user_text})
+        return cleaned
+
     def _run_llm_loop(
         self,
         user_text: str,
@@ -375,7 +401,7 @@ class AIEngine:
         )
 
         messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
-        messages.extend(self.conversation.get_llm_history()[-12:])
+        messages.extend(self._build_clean_llm_history(user_text))
 
         tool_schemas = self.tools.get_openai_tools()
         used_tools: list[str] = []

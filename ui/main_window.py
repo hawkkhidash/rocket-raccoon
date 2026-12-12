@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import math
 import threading
 
-from PySide6.QtCore import QObject, QPoint, QPointF, QRectF, QSize, QThread, Qt, Signal, Slot
+from PySide6.QtCore import QObject, QPoint, QPointF, QRectF, QSize, QThread, QTimer, Qt, Signal, Slot
 from PySide6.QtGui import QColor, QIcon, QKeySequence, QLinearGradient, QPainter, QPen, QPixmap, QRadialGradient, QShortcut
 from PySide6.QtWidgets import (
     QFrame,
@@ -102,19 +103,40 @@ class _StartupHealthWorker(QThread):
 
 
 class _GoatStageBackdrop(QFrame):
-    """Paints deep cobalt-blue & fiery crimson contrast lighting, glossy wet floor, and multi-pass AI podium."""
+    """Paints deep cobalt-blue & fiery crimson contrast lighting, glossy wet floor, and multi-pass AI podium (cached)."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._cached_bg: QPixmap | None = None
+        self._cached_key: tuple[int, int, float] | None = None
 
     def paintEvent(self, event) -> None:  # noqa: N802
-        p = QPainter(self)
+        dpr = float(self.devicePixelRatioF())
+        key = (self.width(), self.height(), dpr)
+        if self._cached_bg is None or self._cached_key != key:
+            self._cached_bg = self._render_static_backdrop(self.width(), self.height(), dpr)
+            self._cached_key = key
+
+        painter = QPainter(self)
+        clip = event.rect()
+        src = QRectF(clip.x() * dpr, clip.y() * dpr, clip.width() * dpr, clip.height() * dpr)
+        painter.drawPixmap(QRectF(clip), self._cached_bg, src)
+
+    @staticmethod
+    def _render_static_backdrop(width: int, height: int, dpr: float) -> QPixmap:
+        pix = QPixmap(max(1, int(round(width * dpr))), max(1, int(round(height * dpr))))
+        pix.setDevicePixelRatio(dpr)
+        p = QPainter(pix)
         p.setRenderHint(QPainter.Antialiasing)
-        w, h = float(self.width()), float(self.height())
+        w, h = float(width), float(height)
+        bounds = QRectF(0, 0, w, h)
 
         # Ultra-deep pitch-black obsidian backdrop for dramatic neon contrast
         bg = QLinearGradient(0, 0, w, h)
         bg.setColorAt(0.0, QColor("#010206"))
         bg.setColorAt(0.5, QColor("#02050D"))
         bg.setColorAt(1.0, QColor("#010205"))
-        p.fillRect(self.rect(), bg)
+        p.fillRect(bounds, bg)
 
         # High-contrast fiery crimson (left) & deep cobalt-blue/cyan (right) atmospheric blooms
         l_glow = QRadialGradient(QPointF(w * 0.25, h * 0.43), w * 0.42)
@@ -123,14 +145,14 @@ class _GoatStageBackdrop(QFrame):
         l_glow.setColorAt(1.0, QColor(200, 8, 28, 0))
         p.setPen(Qt.NoPen)
         p.setBrush(l_glow)
-        p.drawRect(self.rect())
+        p.drawRect(bounds)
 
         r_glow = QRadialGradient(QPointF(w * 0.75, h * 0.43), w * 0.42)
         r_glow.setColorAt(0.0, QColor(0, 120, 255, 86))
         r_glow.setColorAt(0.45, QColor(0, 195, 255, 32))
         r_glow.setColorAt(1.0, QColor(0, 195, 255, 0))
         p.setBrush(r_glow)
-        p.drawRect(self.rect())
+        p.drawRect(bounds)
 
         # Upper corner sharp cyber light streaks
         for x0, x1, col, lw in [
@@ -158,8 +180,6 @@ class _GoatStageBackdrop(QFrame):
 
         # Receding subtle radial floor perspective grid lines
         for ang_deg in range(-75, 80, 15):
-            import math
-
             rad = math.radians(ang_deg)
             x_end = cx + math.sin(rad) * w * 0.65
             y_end = h
@@ -291,6 +311,8 @@ class _GoatStageBackdrop(QFrame):
         p.setBrush(Qt.NoBrush)
         p.setPen(QPen(QColor(0, 215, 255, 175), 1.5))
         p.drawRect(1, 1, int(w) - 2, int(h) - 2)
+        p.end()
+        return pix
 
 
 class RocketMainWindow(QMainWindow):
@@ -344,11 +366,8 @@ class RocketMainWindow(QMainWindow):
         self.apply_theme(self.config.settings.theme)
         self._load_initial_conversation()
         self._refresh_footer_and_header()
+        QTimer.singleShot(1200, self._sync_wake_word)
         self._sync_wake_word()
-        if self.config.has_api_credentials():
-            self._health_worker = _StartupHealthWorker(self.ai_engine)
-            self._health_worker.completed.connect(lambda _ok, _msg: self._refresh_footer_and_header())
-            self._health_worker.start()
 
     # --- UI Construction ---------------------------------------------------------
 

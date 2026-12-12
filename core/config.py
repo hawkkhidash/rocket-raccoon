@@ -489,24 +489,43 @@ class ConfigManager:
         return bool(self.get_api_key()) and bool(self.get_effective_base_url())
 
     def get_vosk_model_dir(self) -> Path | None:
-        """Return an existing Vosk model directory if configured or auto-discovered (preferring higher-accuracy models)."""
+        """Return an existing Vosk model directory, protecting <=10GB RAM laptops from 2.7GB model thrashing."""
+        light_candidates: list[Path] = []
+        if self.models_dir.exists():
+            light_candidates = [
+                child
+                for child in self.models_dir.iterdir()
+                if child.is_dir()
+                and "vosk" in child.name.lower()
+                and (child / "am").exists()
+                and ("lgraph" in child.name.lower() or "small" in child.name.lower())
+            ]
+            light_candidates.sort(key=lambda d: (0 if "lgraph" in d.name.lower() else 1, d.name.lower()))
+
+        low_ram = False
+        try:
+            import psutil
+
+            low_ram = psutil.virtual_memory().total <= (10 * 1024 * 1024 * 1024)
+        except Exception:
+            pass
+
         if self.settings.vosk_model_path:
             p = Path(self.settings.vosk_model_path)
             if p.exists() and (p / "am").exists():
-                return p
-        if self.models_dir.exists():
-            candidates = [
-                child
-                for child in self.models_dir.iterdir()
-                if child.is_dir() and "vosk" in child.name.lower() and (child / "am").exists()
-            ]
-            if candidates:
-                # Prefer fuller 0.22/lgraph models over small-0.15 when multiple models exist
-                candidates.sort(
-                    key=lambda d: (
-                        0 if ("0.22" in d.name or "lgraph" in d.name) else 1,
-                        d.name.lower(),
+                is_heavy_2gb = "0.22" in p.name and "lgraph" not in p.name.lower() and "small" not in p.name.lower()
+                if is_heavy_2gb and low_ram and light_candidates:
+                    self.logger.info(
+                        "Preferring %s over %s to prevent memory thrashing on 8GB RAM.",
+                        light_candidates[0].name,
+                        p.name,
                     )
-                )
-                return candidates[0]
+                    return light_candidates[0]
+                return p
+        if light_candidates:
+            return light_candidates[0]
+        if self.models_dir.exists():
+            for child in self.models_dir.iterdir():
+                if child.is_dir() and "vosk" in child.name.lower() and (child / "am").exists():
+                    return child
         return None

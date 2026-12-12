@@ -36,6 +36,11 @@ URI_APPS: dict[str, str] = {
     "calendar": "outlookcal:",
     "clock": "ms-clock:",
     "camera": "microsoft.windows.camera:",
+    "youtube": "https://www.youtube.com",
+    "google": "https://www.google.com",
+    "gmail": "https://mail.google.com",
+    "github": "https://github.com",
+    "chatgpt": "https://chatgpt.com",
 }
 
 # Critical Windows processes that must never be terminated by Rocket
@@ -188,19 +193,35 @@ class AppController:
             best = min(substring_matches, key=len)
             return self._launch_target(best, apps[best])
 
-        # Known URI / built-in Windows apps
+        # Known URI / built-in Windows apps & popular sites
         if lower in URI_APPS:
-            return self._launch_target(lower, URI_APPS[lower])
+            target = URI_APPS[lower]
+            if target.startswith("https://"):
+                return self.open_website(target)
+            return self._launch_target(lower, target)
 
         # System PATH executable lookup
         which_hit = shutil.which(lower if lower.endswith(".exe") else f"{lower}.exe")
         if which_hit:
             return self._launch_target(lower, which_hit)
 
-        # Fuzzy match
-        fuzzy = get_close_matches(lower, list(apps.keys()), n=3, cutoff=0.6)
+        # Fuzzy match across full names, individual app words (e.g. "chrome" in "google chrome"), and URI aliases
+        word_index: dict[str, tuple[str, str]] = {}
+        for k, v in apps.items():
+            for w in k.split():
+                if len(w) >= 3:
+                    word_index.setdefault(w, (k, v))
+        all_keys = list(apps.keys()) + list(URI_APPS.keys()) + list(word_index.keys())
+        fuzzy = get_close_matches(lower, all_keys, n=3, cutoff=0.68)
         if fuzzy:
-            return self._launch_target(fuzzy[0], apps[fuzzy[0]])
+            hit = fuzzy[0]
+            if hit in apps:
+                return self._launch_target(hit, apps[hit])
+            if hit in URI_APPS:
+                target = URI_APPS[hit]
+                return self.open_website(target) if target.startswith("https://") else self._launch_target(hit, target)
+            app_k, app_v = word_index[hit]
+            return self._launch_target(app_k, app_v)
 
         self.guard.audit("open_app", query, "not_found")
         return {

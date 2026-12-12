@@ -128,6 +128,30 @@ def is_tts_self_echo(candidate: str, active_tts_words: set[str] | None = None) -
     return (hits / len(tokens)) > 0.50
 
 
+_STT_PREFIX_SLIP_RE = re.compile(
+    r"^(?:the|a|an|uh|um|oh)\s+(?=(?:open|close|launch|start|search|find|check|mute|unmute|pause|play|next|create|delete|move|rename|what|how|show|stop|rocket)\b)",
+    re.IGNORECASE,
+)
+_STT_HOMOPHONE_PHRASES: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\b(?:when|one|then)\s+(?:groom|comb|crump|crum)\b", re.I), "open chrome"),
+    (re.compile(r"\bopen\s+(?:groom|comb|crump|from)\b", re.I), "open chrome"),
+    (re.compile(r"\bopen\s+(?:you\s+do|you'd\s+you|you\s+to|your\s+tube)\b", re.I), "open youtube"),
+    (re.compile(r"\bopen\s+note\s*bad\b", re.I), "open notepad"),
+    (re.compile(r"\bopen\s+down\s*load\b", re.I), "open downloads"),
+)
+
+
+def clean_transcript_artifacts(text: str) -> str:
+    """Strip common Vosk pre-speech filler prefixes ('the open...') and clear homophone slips."""
+    s = " ".join((text or "").strip().split())
+    if not s:
+        return ""
+    s = _STT_PREFIX_SLIP_RE.sub("", s).strip()
+    for pat, repl in _STT_HOMOPHONE_PHRASES:
+        s = pat.sub(repl, s)
+    return " ".join(s.split())
+
+
 def matches_barge_in(candidate: str, active_tts_words: set[str] | None = None) -> str | None:
     """Return matched stop command when candidate speech should interrupt active AI/TTS."""
     cleaned = " ".join(re.findall(r"[a-z]+", (candidate or "").lower()))
@@ -213,6 +237,8 @@ def download_vosk_accurate_english_model(
     return download_vosk_model(models_dir, VOSK_ACCURATE_EN_NAME, VOSK_ACCURATE_EN_URL, progress_cb)
 
 
+
+
 def _pcm16_rms_raw(data: bytes) -> float:
     """Return raw int16 RMS amplitude (0.0 - 32768.0)."""
     count = len(data) // 2
@@ -282,10 +308,37 @@ def _lowpass_prefilter_pcm16(pcm_data: bytes, sample_rate: int) -> bytes:
     return out.tobytes()
 
 
+def _highpass_hum_filter_pcm16(
+    pcm_data: bytes,
+    prev_in: int = 0,
+    prev_out: float = 0.0,
+) -> tuple[bytes, int, float]:
+    """Strip sub-100Hz fan/AC/breath rumble and DC bias cleanly before VAD & Kaldi."""
+    if len(pcm_data) < 2:
+        return pcm_data, prev_in, prev_out
+    samples = array.array("h")
+    samples.frombytes(pcm_data)
+    out = array.array("h")
+    append = out.append
+    x_prev = prev_in
+    y_prev = prev_out
+    for x in samples:
+        y = 0.955 * (y_prev + x - x_prev)
+        x_prev = x
+        y_prev = y
+        if y > 32767.0:
+            append(32767)
+        elif y < -32768.0:
+            append(-32768)
+        else:
+            append(int(y))
+    return out.tobytes(), x_prev, y_prev
+
+
 class _SmoothAGC:
     """Slow-tracking automatic gain control preventing frame-to-frame noise pumping."""
 
-    def __init__(self, target_rms: float = 3000.0, initial_gain: float = 1.6, max_gain: float = 3.5) -> None:
+    def __init__(self, target_rms: float = 2800.0, initial_gain: float = 1.2, max_gain: float = 2.5) -> None:
         self.target_rms = target_rms
         self.gain = initial_gain
         self.max_gain = max_gain
@@ -480,8 +533,10 @@ class SpeechToTextEngine:
 
             stream, native_sr, channels = self._open_native_stream(sd, device_idx, _audio_cb)
             rate_state = None
+            hp_prev_in = 0
+            hp_prev_out = 0.0
             agc = _SmoothAGC()
-            pre_roll: deque[bytes] = deque(maxlen=7)  # ~350ms pre-roll protects word onsets
+            pre_roll: deque[bytes] = deque(maxlen=3)  # ~150ms pre-roll protects consonant onset without room breath
             noise_floor = 160.0
             voiced_frames = 0
             hangover_frames = 0
@@ -492,6 +547,7 @@ class SpeechToTextEngine:
             last_interrupt_at = 0.0
             last_barge_speech_at = 0.0
             silence_flush_chunk = b"\x00" * 1600  # 50ms @ 16kHz int16
+            partial_stability: deque[str] = deque(maxlen=4)
 
             def _meaningful_tokens(phrase: str) -> list[str]:
                 return [t for t in re.findall(r"[a-z]+", (phrase or "").lower()) if t not in _NOISE_BLIP_WORDS]
@@ -502,6 +558,9 @@ class SpeechToTextEngine:
                         if not was_paused:
                             rec.Reset()
                             pre_roll.clear()
+                            partial_stability.clear()
+                            hp_prev_in = 0
+                            hp_prev_out = 0.0
                             last_partial = ""
                             voiced_frames = 0
                             hangover_frames = 0
@@ -535,7 +594,9 @@ class SpeechToTextEngine:
                     else:
                         pcm_16k = raw_data
 
-                    pcm_16k = _remove_dc_offset(pcm_16k)
+                    pcm_16k, hp_prev_in, hp_prev_out = _highpass_hum_filter_pcm16(
+                        pcm_16k, hp_prev_in, hp_prev_out
+                    )
                     rms_raw = _pcm16_rms_raw(pcm_16k)
 
                     in_barge = self._barge_in
@@ -545,46 +606,48 @@ class SpeechToTextEngine:
                     if on_level:
                         on_level(min(1.0, rms_raw / 5200.0))
 
-                    # Slightly higher gate only while TTS speakers are actively outputting sound
+                    # Higher gate during active speaker output so speaker rumble doesn't leak
                     if tts_active and not mid_utterance_barge_in:
-                        gate_threshold = max(210.0, noise_floor * 2.05)
+                        gate_threshold = max(230.0, noise_floor * 2.2)
                     else:
-                        gate_threshold = max(125.0, noise_floor * 1.85)
+                        gate_threshold = max(165.0, noise_floor * 2.05)
 
                     is_voiced = rms_raw >= gate_threshold
                     if not is_voiced and not tts_active:
-                        noise_floor = max(85.0, min(650.0, noise_floor * 0.94 + rms_raw * 0.06))
+                        noise_floor = max(85.0, min(550.0, noise_floor * 0.94 + rms_raw * 0.06))
                     elif is_voiced:
                         voiced_frames += 1
-                        hangover_frames = 16  # ~0.8s tail for snappy turnaround after user stops talking
-
-                    processed = agc.process(pcm_16k, voiced=is_voiced)
+                        hangover_frames = 15  # ~0.75s clean tail before forcing endpoint flush
 
                     if not active_utterance:
                         if not is_voiced:
-                            pre_roll.append(processed)
+                            # Keep pre-roll unamplified so quiet room hum doesn't turn into phantom "the"
+                            pre_roll.append(pcm_16k)
                             continue
-                        # Flush 350ms pre-roll into recognizer so the initial consonant is never clipped
+                        # Flush 150ms pre-roll into recognizer so the initial consonant is never clipped
                         active_utterance = True
                         while pre_roll:
                             rec.AcceptWaveform(pre_roll.popleft())
+
+                    processed = agc.process(pcm_16k, voiced=is_voiced)
 
                     if not is_voiced:
                         if hangover_frames > 0:
                             hangover_frames -= 1
                         elif last_partial:
-                            rec.AcceptWaveform(silence_flush_chunk)
+                            rec.AcceptWaveform(silence_flush_chunk * 3)
 
                     if rec.AcceptWaveform(processed):
                         res = json.loads(rec.Result())
-                        text = res.get("text", "").strip()
+                        text = clean_transcript_artifacts(res.get("text", "").strip())
+                        partial_stability.clear()
                         last_partial = ""
                         if on_partial:
                             on_partial("")
 
                         tokens = _meaningful_tokens(text)
                         was_mid = mid_utterance_barge_in
-                        voiced_ok = voiced_frames >= 2
+                        voiced_ok = voiced_frames >= 3 and len(text) >= 2
                         voiced_frames = 0
                         hangover_frames = 0
                         active_utterance = False
@@ -616,7 +679,16 @@ class SpeechToTextEngine:
                             self._stop_event.set()
                             break
                     else:
-                        part = json.loads(rec.PartialResult()).get("partial", "").strip()
+                        part = clean_transcript_artifacts(json.loads(rec.PartialResult()).get("partial", "").strip())
+                        part = " ".join(re.findall(r"[a-z]+(?:'[a-z]+)?", part.lower()))
+                        if part:
+                            partial_stability.append(part)
+                            stable_counts = {}
+                            for candidate in partial_stability:
+                                stable_counts[candidate] = stable_counts.get(candidate, 0) + 1
+                            most_common = max(stable_counts, key=stable_counts.get)
+                            if stable_counts[most_common] >= 2:
+                                part = most_common
                         if part != last_partial:
                             last_partial = part
                             if part:
@@ -627,6 +699,7 @@ class SpeechToTextEngine:
                                     last_interrupt_at = now_t
                                     mid_utterance_barge_in = False
                                     rec.Reset()
+                                    partial_stability.clear()
                                     last_partial = ""
                                     voiced_frames = 0
                                     hangover_frames = 0
@@ -640,7 +713,7 @@ class SpeechToTextEngine:
 
                                 # Detect fresh user speech starting mid-AI/TTS -> silence old command NOW, keep recording new one!
                                 part_tokens = _meaningful_tokens(part)
-                                if in_barge and not mid_utterance_barge_in and len(part_tokens) >= 2:
+                                if in_barge and not mid_utterance_barge_in and voiced_frames >= 2 and len(part_tokens) >= 2:
                                     if not (tts_active and is_tts_self_echo(part, tts_words)):
                                         if (now_t - last_barge_speech_at) >= 0.60:
                                             last_barge_speech_at = now_t
@@ -652,22 +725,24 @@ class SpeechToTextEngine:
                                 on_partial(part)
 
                         if not is_voiced and hangover_frames <= 0:
-                            if part and voiced_frames >= 2 and _meaningful_tokens(part):
-                                final_res = json.loads(rec.FinalResult()).get("text", "").strip()
-                                if on_partial:
-                                    on_partial("")
-                                if final_res and _meaningful_tokens(final_res):
-                                    if not (tts_active and not mid_utterance_barge_in and is_tts_self_echo(final_res, tts_words)):
-                                        if on_final:
-                                            on_final(final_res)
+                            # Cleanly finalize and Reset() so half-phrases never concatenate into the next command!
+                            final_res = clean_transcript_artifacts(json.loads(rec.FinalResult()).get("text", "").strip())
+                            rec.Reset()
+                            partial_stability.clear()
+                            if on_partial:
+                                on_partial("")
+                            if final_res and voiced_frames >= 3 and _meaningful_tokens(final_res):
+                                if not (tts_active and not mid_utterance_barge_in and is_tts_self_echo(final_res, tts_words)):
+                                    if on_final:
+                                        on_final(final_res)
                             last_partial = ""
                             voiced_frames = 0
                             active_utterance = False
                             mid_utterance_barge_in = False
                             pre_roll.clear()
 
-                if last_partial and voiced_frames >= 2:
-                    final_res = json.loads(rec.FinalResult()).get("text", "").strip()
+                if last_partial and voiced_frames >= 3:
+                    final_res = clean_transcript_artifacts(json.loads(rec.FinalResult()).get("text", "").strip())
                     if final_res and _meaningful_tokens(final_res) and on_final:
                         on_final(final_res)
 

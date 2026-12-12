@@ -174,7 +174,7 @@ class HomeChatWidget(QWidget):
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
         self._refresh_hud_telemetry()
-        self._clock_timer.start(2500)
+        self._clock_timer.start(3000)
         if not self._weather_started:
             self._weather_started = True
             threading.Thread(target=self._fetch_weather_bg, name="RocketWeather", daemon=True).start()

@@ -33,10 +33,12 @@ class AssistantOrbWidget(QWidget):
 
         avatar_path = get_bundle_root() / "ui" / "assets" / "rocket_avatar.png"
         self._avatar_pixmap = QPixmap(str(avatar_path)) if avatar_path.exists() else QPixmap()
+        self._scaled_avatar: QPixmap | None = None
+        self._scaled_avatar_key: tuple[int, float] | None = None
 
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._tick)
-        self._timer.start(33)  # Smooth ~30fps holographic motion without stressing integrated GPU
+        self._timer.start(75)  # Lightweight idle hover FPS (~13fps); boosts cleanly when active
 
     def set_theme_colors(self, primary_hex: str, secondary_hex: str) -> None:
         self._primary = QColor(primary_hex)
@@ -46,8 +48,8 @@ class AssistantOrbWidget(QWidget):
     def set_state(self, state: str) -> None:
         if state != self._state:
             self._state = state
-            if not self._timer.isActive():
-                self._timer.start(33)
+            interval = 75 if state == "Idle" else 42
+            self._timer.start(interval)
             self.update()
 
     def set_audio_level(self, level: float) -> None:
@@ -57,13 +59,13 @@ class AssistantOrbWidget(QWidget):
 
     def _tick(self) -> None:
         if self._state == "Speaking":
-            step = 0.24
+            step = 0.28
         elif self._state in ("Thinking", "Executing"):
-            step = 0.16
+            step = 0.19
         elif self._state == "Listening":
-            step = 0.13 + self._audio_level * 0.08
+            step = 0.16 + self._audio_level * 0.10
         else:
-            step = 0.065
+            step = 0.11
         self._phase = (self._phase + step) % (200.0 * math.pi)
         self.update()
 
@@ -192,6 +194,14 @@ class AssistantOrbWidget(QWidget):
             p.drawEllipse(QPointF(cx, cy + bob_y), aura_r, aura_r)
 
         if not self._avatar_pixmap.isNull():
+            dpr = float(self.devicePixelRatioF())
+            px_size = max(16, int(round(halo_r * 2.0 * dpr)))
+            av_key = (px_size, dpr)
+            if self._scaled_avatar is None or self._scaled_avatar_key != av_key:
+                scaled = self._avatar_pixmap.scaled(px_size, px_size, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+                scaled.setDevicePixelRatio(dpr)
+                self._scaled_avatar = scaled
+                self._scaled_avatar_key = av_key
             p.save()
             p.translate(cx, cy + bob_y)
             if abs(tilt_deg) > 0.01:
@@ -199,7 +209,7 @@ class AssistantOrbWidget(QWidget):
             if abs(scale_f - 1.0) > 0.001:
                 p.scale(scale_f, scale_f)
             target_rect = QRectF(-halo_r, -halo_r, halo_r * 2.0, halo_r * 2.0)
-            p.drawPixmap(target_rect, self._avatar_pixmap, QRectF(self._avatar_pixmap.rect()))
+            p.drawPixmap(target_rect, self._scaled_avatar, QRectF(self._scaled_avatar.rect()))
             p.restore()
 
         # Long-exposure additive light accumulation + animated sweeping circuit arcs & orbital photon nodes

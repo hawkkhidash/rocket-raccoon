@@ -383,6 +383,44 @@ class RocketCoreAndToolsTest(unittest.TestCase):
         # Only user message was logged; stale fallback response must NOT be appended
         self.assertEqual(len(self.conversation.get_display_messages()), before_count + 1)
 
+    def test_transcript_cleanup_low_ram_model_and_history_sanitize(self) -> None:
+        import struct
+        from voice.speech_to_text import (
+            _highpass_hum_filter_pcm16,
+            _pcm16_rms_raw,
+            clean_transcript_artifacts,
+        )
+
+        # Strip bogus room-breath "the " prefix & homophone slips
+        self.assertEqual(clean_transcript_artifacts("the open youtube"), "open youtube")
+        self.assertEqual(clean_transcript_artifacts("open you do"), "open youtube")
+        self.assertEqual(clean_transcript_artifacts("when groom"), "open chrome")
+        self.assertEqual(clean_transcript_artifacts("uh open notepad"), "open notepad")
+
+        # High-pass hum filter removes steady DC/sub-100Hz fan bias while keeping 1kHz speech tone
+        dc_hum = struct.pack("<200h", *([1500] * 200))
+        hp_hum, _, _ = _highpass_hum_filter_pcm16(dc_hum)
+        self.assertLess(_pcm16_rms_raw(hp_hum[200:]), 120.0)
+
+        # Heavy 2.7GB 0.22 desktop model falls back to 0.22-lgraph on 8GB RAM laptops
+        heavy_dir = self.config.models_dir / "vosk-model-en-us-0.22"
+        (heavy_dir / "am").mkdir(parents=True)
+        lgraph_dir = self.config.models_dir / "vosk-model-en-us-0.22-lgraph"
+        (lgraph_dir / "am").mkdir(parents=True)
+        self.config.settings.vosk_model_path = str(heavy_dir)
+        chosen = self.config.get_vosk_model_dir()
+        self.assertIsNotNone(chosen)
+        self.assertIn("lgraph", chosen.name)
+
+        # Broken non-alternating/assistant-ending DB history is normalized to end on 'user'
+        self.conversation.append_user_message("first")
+        self.conversation.append_user_message("second")
+        self.conversation.append_assistant_message("stale model turn")
+        clean_hist = self.ai._build_clean_llm_history("second")
+        self.assertEqual(clean_hist[-1]["role"], "user")
+        for i in range(1, len(clean_hist)):
+            self.assertNotEqual(clean_hist[i]["role"], clean_hist[i - 1]["role"])
+
 
 if __name__ == "__main__":
     unittest.main()
