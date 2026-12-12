@@ -112,6 +112,21 @@ TOOL_QUIPS = {
     "close_browser": [
         "Shut down {browser} cleanly. Finally giving your RAM a breather.",
     ],
+    "close_specific_tab": [
+        "Snipped `{tab}` out of your browser. The rest of your tabs are untouched.",
+    ],
+    "scroll_page": [
+        "Scrolling {mode} smoothly.",
+    ],
+    "stop_scrolling": [
+        "Scroll stopped right where you wanted.",
+    ],
+    "site_search": [
+        "Searching {site} for `{query}` right in this tab.",
+    ],
+    "click_link": [
+        "Opening `{title}` for you.",
+    ],
 }
 
 ROAST_TOOL_QUIPS = {

@@ -82,11 +82,10 @@ class _VoskDownloadThread(QThread):
 
     def run(self) -> None:
         try:
-            downloader = (
-                download_vosk_accurate_english_model
-                if self.model_name == "accurate"
-                else download_vosk_small_model
-            )
+            if self.model_name == "accurate":
+                downloader = download_vosk_accurate_english_model
+            else:
+                downloader = download_vosk_small_model
             path = downloader(
                 self.models_dir,
                 progress_cb=lambda pct, msg: self.progress.emit(pct, msg),
@@ -113,6 +112,7 @@ class SettingsView(QWidget):
 
     settings_applied = Signal()
     theme_changed = Signal(str)
+    visual_quality_changed = Signal(str)
     history_cleared = Signal()
 
     def __init__(
@@ -402,7 +402,6 @@ class SettingsView(QWidget):
             else "Download Small Model (~40MB)"
         )
         self.dl_vosk_btn.setEnabled(not small_active)
-
         if model_dir:
             self.vosk_status_lbl.setStyleSheet("color: #2EE59D;")
             model_label = "More accurate English model" if accurate_active else "Small English model"
@@ -455,6 +454,12 @@ class SettingsView(QWidget):
         self.theme_combo.addItem("Nebula Cyan HUD", "nebula_blue")
         self.theme_combo.addItem("Stealth Crimson", "stealth_dark")
         form.addRow("Interface Theme:", self.theme_combo)
+
+        self.quality_combo = QComboBox()
+        self.quality_combo.addItem("Low (Lowest CPU / GPU usage)", "low")
+        self.quality_combo.addItem("Balanced (Default - Smooth HUD)", "balanced")
+        self.quality_combo.addItem("High (Full Cinematic Lighting)", "high")
+        form.addRow("Visual Quality:", self.quality_combo)
 
         self.startup_chk = QCheckBox("Launch Rocket Raccoon automatically when Windows starts")
         form.addRow("Windows Startup:", self.startup_chk)
@@ -647,6 +652,8 @@ class SettingsView(QWidget):
 
         t_idx = self.theme_combo.findData(s.theme)
         self.theme_combo.setCurrentIndex(t_idx if t_idx >= 0 else 0)
+        q_idx = self.quality_combo.findData(getattr(s, "visual_quality", "balanced"))
+        self.quality_combo.setCurrentIndex(q_idx if q_idx >= 0 else 1)
         self.startup_chk.setChecked(s.start_with_windows)
 
         self.chk_confirm_destructive.setChecked(s.confirm_destructive)
@@ -688,9 +695,13 @@ class SettingsView(QWidget):
         s.wake_word_enabled = self.wake_enabled_chk.isChecked()
         s.wake_word = self.wake_phrase_edit.text().strip() or "hey rocket"
 
-        new_theme = str(self.theme_combo.currentData() or "cyber_orange")
+        new_theme = str(self.theme_combo.currentData() or "goat_crimson")
         theme_updated = new_theme != s.theme
         s.theme = new_theme
+
+        new_quality = str(self.quality_combo.currentData() or "balanced")
+        quality_updated = new_quality != getattr(s, "visual_quality", "balanced")
+        s.visual_quality = new_quality
 
         if s.start_with_windows != self.startup_chk.isChecked():
             ok, msg = set_windows_startup(self.startup_chk.isChecked())
@@ -714,5 +725,7 @@ class SettingsView(QWidget):
 
         if theme_updated:
             self.theme_changed.emit(new_theme)
+        if quality_updated:
+            self.visual_quality_changed.emit(new_quality)
         self.settings_applied.emit()
         QMessageBox.information(self, "Rocket Raccoon", "Settings saved and applied.")

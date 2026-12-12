@@ -292,6 +292,7 @@ class AppSettings:
 
     # System & UI
     theme: str = "goat_crimson"  # goat_crimson | nebula_blue | stealth_dark
+    visual_quality: str = "balanced"  # low | balanced | high
     start_with_windows: bool = False
     minimize_to_tray: bool = False
 

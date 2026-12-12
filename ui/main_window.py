@@ -6,7 +6,7 @@ import math
 import threading
 
 from PySide6.QtCore import QObject, QPoint, QPointF, QRectF, QSize, QThread, QTimer, Qt, Signal, Slot
-from PySide6.QtGui import QColor, QIcon, QKeySequence, QLinearGradient, QPainter, QPen, QPixmap, QRadialGradient, QShortcut
+from PySide6.QtGui import QColor, QIcon, QKeySequence, QLinearGradient, QPainter, QPen, QPixmap, QPolygonF, QRadialGradient, QShortcut
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -110,13 +110,21 @@ class _GoatStageBackdrop(QFrame):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._cached_bg: QPixmap | None = None
-        self._cached_key: tuple[int, int, float] | None = None
+        self._cached_key: tuple[int, int, float, str] | None = None
+        self._quality = "balanced"
+
+    def set_quality(self, quality: str) -> None:
+        q = quality if quality in ("low", "balanced", "high") else "balanced"
+        if q != self._quality:
+            self._quality = q
+            self._cached_key = None
+            self.update()
 
     def paintEvent(self, event) -> None:  # noqa: N802
         dpr = float(self.devicePixelRatioF())
-        key = (self.width(), self.height(), dpr)
+        key = (self.width(), self.height(), dpr, self._quality)
         if self._cached_bg is None or self._cached_key != key:
-            self._cached_bg = self._render_static_backdrop(self.width(), self.height(), dpr)
+            self._cached_bg = self._render_static_backdrop(self.width(), self.height(), dpr, self._quality)
             self._cached_key = key
 
         painter = QPainter(self)
@@ -125,7 +133,7 @@ class _GoatStageBackdrop(QFrame):
         painter.drawPixmap(QRectF(clip), self._cached_bg, src)
 
     @staticmethod
-    def _render_static_backdrop(width: int, height: int, dpr: float) -> QPixmap:
+    def _render_static_backdrop(width: int, height: int, dpr: float, quality: str = "balanced") -> QPixmap:
         pix = QPixmap(max(1, int(round(width * dpr))), max(1, int(round(height * dpr))))
         pix.setDevicePixelRatio(dpr)
         p = QPainter(pix)
@@ -241,8 +249,8 @@ class _GoatStageBackdrop(QFrame):
                 p.setPen(QPen(fil_c, 0.95))
                 p.drawEllipse(r_rect)
 
-        # Long-exposure front-curve arc hotspots on floor rings (bright cyan & crimson flares like Image 2)
-        floor_arc_flares = [
+        # Long-exposure front-curve arc hotspots on floor rings (bright cyan & crimson flares)
+        floor_arc_flares = [] if quality == "low" else [
             (0.39, 0.096, 195, 42, QColor(0, 210, 255)),
             (0.39, 0.096, 305, 42, QColor(0, 210, 255)),
             (0.34, 0.082, 215, 52, QColor(255, 28, 56)),
@@ -250,6 +258,24 @@ class _GoatStageBackdrop(QFrame):
             (0.27, 0.062, 185, 38, QColor(0, 235, 255)),
             (0.27, 0.062, 318, 38, QColor(0, 235, 255)),
         ]
+        if quality == "high":
+            # Rising holographic light pillars / floor reflections beneath voice bar in High quality
+            for bx_off, bcol in [(-0.22, QColor(255, 24, 52, 42)), (0.22, QColor(0, 210, 255, 42)), (0.0, QColor(0, 230, 255, 55))]:
+                bx = cx + w * bx_off
+                beam_g = QLinearGradient(bx, floor_y + h * 0.04, bx, floor_top - h * 0.04)
+                beam_g.setColorAt(0.0, bcol)
+                beam_g.setColorAt(1.0, QColor(0, 0, 0, 0))
+                p.setPen(Qt.NoPen)
+                p.setBrush(beam_g)
+                p.drawPolygon(
+                    QPolygonF([
+                        QPointF(bx - w * 0.03, floor_y + h * 0.04),
+                        QPointF(bx + w * 0.03, floor_y + h * 0.04),
+                        QPointF(bx + w * 0.07, floor_top - h * 0.04),
+                        QPointF(bx - w * 0.07, floor_top - h * 0.04),
+                    ])
+                )
+            p.setBrush(Qt.NoBrush)
         for rx_f, ry_f, start_d, span_d, fc in floor_arc_flares:
             arc_r = QRectF(cx - w * rx_f, floor_y - h * ry_f, w * rx_f * 2.0, h * ry_f * 2.0)
             f_bloom = QColor(fc)
@@ -368,6 +394,7 @@ class RocketMainWindow(QMainWindow):
         self._build_ui()
         self._wire_voice_signals()
         self.apply_theme(self.config.settings.theme)
+        self.apply_visual_quality(getattr(self.config.settings, "visual_quality", "balanced"))
         self._load_initial_conversation()
         self._refresh_footer_and_header()
         QTimer.singleShot(1200, self._sync_wake_word)
@@ -376,7 +403,8 @@ class RocketMainWindow(QMainWindow):
     # --- UI Construction ---------------------------------------------------------
 
     def _build_ui(self) -> None:
-        shell = _GoatStageBackdrop()
+        self.stage_backdrop = _GoatStageBackdrop()
+        shell = self.stage_backdrop
         shell.setObjectName("MainShell")
         self.setCentralWidget(shell)
 
@@ -571,6 +599,7 @@ class RocketMainWindow(QMainWindow):
 
         self.settings_view.settings_applied.connect(self._on_settings_applied)
         self.settings_view.theme_changed.connect(self.apply_theme)
+        self.settings_view.visual_quality_changed.connect(self.apply_visual_quality)
         self.settings_view.history_cleared.connect(self._load_initial_conversation)
 
     # --- Frameless Window Drag & Maximize ----------------------------------------
@@ -610,6 +639,11 @@ class RocketMainWindow(QMainWindow):
         self.setStyleSheet(build_stylesheet(theme_name))
         pal = get_palette(theme_name)
         self.home_view.orb.set_theme_colors(pal["accent_primary"], pal["accent_secondary"])
+
+    def apply_visual_quality(self, quality: str) -> None:
+        q = quality if quality in ("low", "balanced", "high") else "balanced"
+        self.stage_backdrop.set_quality(q)
+        self.home_view.set_visual_quality(q)
 
     def _on_settings_applied(self) -> None:
         self._refresh_footer_and_header()
@@ -691,6 +725,9 @@ class RocketMainWindow(QMainWindow):
             was_active = True
         if self.tts.is_speaking or self.tts.current_spoken_text:
             was_active = True
+        scroll_res = self.tools.browser.stop_scrolling()
+        if scroll_res.get("was_running"):
+            was_active = True
         self.tts.stop()
         self.home_view.set_busy(False)
         self.home_view.set_speaking_ui(False)
@@ -707,7 +744,8 @@ class RocketMainWindow(QMainWindow):
         if not cleaned:
             return
         worker_busy = bool(self._worker and self._worker.isRunning() and not self._worker.cancelled)
-        if is_stop_command(cleaned) and (self.tts.is_speaking or worker_busy):
+        scroll_busy = bool(self.tools.browser._scroll_thread and self.tools.browser._scroll_thread.is_alive())
+        if is_stop_command(cleaned) and (self.tts.is_speaking or worker_busy or scroll_busy):
             self._interrupt_rocket("user_stop")
             return
         if cleaned.lower().rstrip(".!?") in MIC_OFF_PHRASES:
@@ -922,10 +960,11 @@ class RocketMainWindow(QMainWindow):
         if not cleaned:
             return
         worker_busy = bool(self._worker and self._worker.isRunning() and not self._worker.cancelled)
-        if is_stop_command(cleaned) and (self.tts.is_speaking or worker_busy):
+        scroll_busy = bool(self.tools.browser._scroll_thread and self.tools.browser._scroll_thread.is_alive())
+        if is_stop_command(cleaned) and (self.tts.is_speaking or worker_busy or scroll_busy):
             self._interrupt_rocket("voice_final_stop")
             return
-        if is_stop_command(cleaned) and not self.tts.is_speaking and not worker_busy:
+        if is_stop_command(cleaned) and not self.tts.is_speaking and not worker_busy and not scroll_busy:
             self.home_view.set_status("Listening", "Stopped.")
             return
         self._send_user_message(cleaned)

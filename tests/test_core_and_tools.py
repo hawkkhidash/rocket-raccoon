@@ -735,6 +735,202 @@ class RocketCoreAndToolsTest(unittest.TestCase):
                 self.assertTrue(self.tools.execute_tool("browser_control", {"action": "go_back"})["ok"])
                 self.assertTrue(self.tools.execute_tool("browser_control", {"action": "go_forward"})["ok"])
 
+        # 4. Intent routing for scrolling, links, buttons, active-site search, compound & specific tab close
+        with patch.object(self.tools.browser, "scroll_page", return_value={"ok": True, "mode": "little_down"}) as m_scr:
+            resp = self.ai.process_message("Rocket, scroll down a little")
+            m_scr.assert_called_once_with(mode="little_down")
+            self.assertIn("browser_control", resp.used_tools)
+
+        with patch.object(self.tools.browser, "scroll_page", return_value={"ok": True, "mode": "continuous_down", "continuous": True}) as m_cont:
+            resp = self.ai.process_message("Scroll continuously until I say stop")
+            m_cont.assert_called_once_with(mode="continuous_down")
+
+        with patch.object(self.tools.browser, "stop_scrolling", return_value={"ok": True, "stopped": True}) as m_stop_scr:
+            resp = self.ai.process_message("Stop scrolling")
+            m_stop_scr.assert_called_once()
+
+        with patch.object(self.tools.browser, "click_or_open_link", return_value={"ok": True, "title": "First Result"}) as m_lnk:
+            self.ai.process_message("Open the first link")
+            m_lnk.assert_called_once_with(ordinal=1, kind="any", new_tab=False)
+
+        with patch.object(self.tools.browser, "click_or_open_link", return_value={"ok": True, "title": "Download"}) as m_btn:
+            self.ai.process_message("Click the download button")
+            m_btn.assert_called_once_with(query="download", kind="button", new_tab=False)
+
+        with patch.object(self.tools.browser, "search_in_active_site", return_value={"ok": True, "site": "YouTube", "query": "GTA 6 trailers"}) as m_site_s:
+            resp = self.ai.process_message("Search for GTA 6 trailers")
+            m_site_s.assert_called_once_with("gta 6 trailers")
+            self.assertIn("YouTube", resp.text)
+
+        with patch.object(self.tools.browser, "open_new_tab", return_value={"ok": True}) as m_cmp:
+            resp = self.ai.process_message("Rocket, open YouTube and search for Minecraft")
+            m_cmp.assert_called_once()
+            self.assertIn("youtube.com/results?search_query=minecraft", m_cmp.call_args.kwargs["url"])
+
+        with patch.object(self.tools.browser, "close_specific_tab", return_value={"ok": True, "closed_tab": "Google"}) as m_csp:
+            resp = self.ai.process_message("Rocket, close the tab that has Google open")
+            m_csp.assert_called_once_with("google")
+
+        with patch.object(self.tools.browser, "switch_to_tab", return_value={"ok": True, "active_tab": "YouTube"}) as m_sw_tab:
+            resp = self.ai.process_message("Rocket, switch to the YouTube tab")
+            m_sw_tab.assert_called_once_with("youtube")
+
+    def test_real_chrome_cdp_scrolling_search_links_and_tabs(self) -> None:
+        """End-to-end test against a real headless Chrome CDP instance + local HTML server."""
+        import http.server
+        import socket
+        import subprocess
+        import threading
+        import time
+        from unittest.mock import patch
+        from tools.cdp_bridge import CDPBridge
+
+        chrome_exe = Path(r"C:\Program Files\Google\Chrome\Application\chrome.exe")
+        if not chrome_exe.exists():
+            self.skipTest("Chrome executable not installed at standard path.")
+
+        # Pick free ports dynamically
+        def _free_port() -> int:
+            with socket.socket() as s:
+                s.bind(("127.0.0.1", 0))
+                return int(s.getsockname()[1])
+
+        http_port = _free_port()
+        cdp_port = _free_port()
+
+        pages = {
+            "/google": """<!doctype html><html><head><title>Google Mock</title></head>
+                <body style="height:3000px;margin:0;padding:24px;">
+                <form action="/results" method="get"><textarea name="q" aria-label="Search"></textarea></form>
+                <main>
+                  <a href="/dest1">First Link Result</a><br>
+                  <a href="/dest2">GTA 6 Trailer Guide</a><br>
+                  <a href="/dest3">GTA 6 Release Info</a><br>
+                  <button onclick="document.title='Download Started'">Download Installer</button>
+                </main></body></html>""",
+            "/youtube": """<!doctype html><html><head><title>YouTube Mock</title></head>
+                <body style="height:2600px;margin:0;padding:24px;">
+                <form id="yt-form" onsubmit="event.preventDefault(); document.title='Searched: ' + document.querySelector('#ytq').value;">
+                  <input id="ytq" name="search_query" type="search" placeholder="Search">
+                </form>
+                <a id="video-title" href="/dest1">Awesome Gaming Video</a>
+                </body></html>""",
+            "/dest1": "<html><head><title>Destination One</title></head><body><h1>Dest 1</h1></body></html>",
+            "/dest2": "<html><head><title>GTA 6 Preview</title></head><body><h1>GTA 6</h1></body></html>",
+            "/dest3": "<html><head><title>GTA 6 Info</title></head><body><h1>GTA 6 Info</h1></body></html>",
+        }
+
+        class _Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):  # noqa: N802
+                path = self.path.split("?")[0]
+                body = pages.get(path, "<html><head><title>Results</title></head><body>OK</body></html>").encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, format, *args):  # noqa: A002
+                pass
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", http_port), _Handler)
+        srv_t = threading.Thread(target=srv.serve_forever, daemon=True)
+        srv_t.start()
+
+        chrome_profile = Path(tempfile.mkdtemp(prefix="rocket_cdp_profile_"))
+        proc = subprocess.Popen(
+            [
+                str(chrome_exe),
+                "--headless=new",
+                "--disable-gpu",
+                "--no-first-run",
+                "--no-default-browser-check",
+                f"--remote-debugging-port={cdp_port}",
+                f"--user-data-dir={chrome_profile}",
+                f"http://127.0.0.1:{http_port}/google",
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        try:
+            cdp = CDPBridge(ports=(cdp_port,))
+            ready = False
+            for _ in range(30):
+                if cdp.is_available(force=True) and cdp.get_tab_registry(force=True):
+                    ready = True
+                    break
+                time.sleep(0.2)
+            self.assertTrue(ready, "Headless Chrome CDP endpoint failed to start")
+
+            self.tools.browser.cdp = cdp
+            fake_win = {"hwnd": 111111, "title": "Google Mock - Chrome", "process": "chrome.exe", "minimized": False}
+            with (
+                patch.object(self.tools.browser, "_find_browser_window", return_value=(fake_win, "")),
+                patch.object(self.tools.browser, "_focus_browser", return_value=True),
+                patch.object(self.tools.browser, "_user32") as m_u32,
+            ):
+                m_u32.IsWindow.return_value = True
+
+                # 1. Open YouTube mock in second tab & verify tab registry
+                yt_create = cdp.create_tab(f"http://127.0.0.1:{http_port}/youtube")
+                self.assertTrue(yt_create["ok"])
+                time.sleep(0.45)
+                tabs = self.tools.browser.sync_tab_registry()
+                self.assertGreaterEqual(len(tabs), 2)
+                yt_tab = next(t for t in tabs if "/youtube" in t["url"])
+                g_tab = next(t for t in tabs if "/google" in t["url"])
+
+                # 2. Search directly inside YouTube DOM preserving tab
+                cdp.activate_tab(yt_tab["tab_id"])
+                time.sleep(0.15)
+                s_res = cdp.search_in_active_site(yt_tab["ws_url"], "Minecraft Trailers")
+                self.assertTrue(s_res["ok"])
+                title_after = cdp._eval_js(yt_tab["ws_url"], "document.title")
+                self.assertEqual(title_after, "Searched: Minecraft Trailers")
+
+                # 3. Smooth scroll bottom / top / halfway / little_down on Google tab
+                cdp.activate_tab(g_tab["tab_id"])
+                time.sleep(0.15)
+                sc_bot = cdp.scroll_page(g_tab["ws_url"], "bottom")
+                self.assertTrue(sc_bot["ok"])
+                self.assertGreater(sc_bot["maxScroll"], 500)
+                sc_half = cdp.scroll_page(g_tab["ws_url"], "half")
+                self.assertAlmostEqual(sc_half["targetTop"], sc_half["maxScroll"] * 0.5, delta=5.0)
+                sc_top = cdp.scroll_page(g_tab["ws_url"], "top")
+                self.assertEqual(sc_top["targetTop"], 0)
+
+                # 4. Click button ("Download Installer") & ordinal link & ambiguous GTA 6 clarification
+                btn_res = cdp.click_or_open_link(g_tab["ws_url"], query="download", kind="button")
+                self.assertTrue(btn_res["ok"])
+                self.assertEqual(cdp._eval_js(g_tab["ws_url"], "document.title"), "Download Started")
+
+                clarify_res = cdp.click_or_open_link(g_tab["ws_url"], query="gta 6", kind="link")
+                self.assertFalse(clarify_res["ok"])
+                self.assertTrue(clarify_res.get("needs_clarification"))
+                self.assertGreaterEqual(len(clarify_res.get("candidates", [])), 2)
+
+                # Also verify first link click opens in new tab cleanly
+                first_res = cdp.click_or_open_link(g_tab["ws_url"], ordinal=1, kind="link", new_tab=True)
+                self.assertTrue(first_res["ok"], f"first_res failed: {first_res}")
+                self.assertTrue(first_res.get("opened_in_new_tab"))
+
+                # 5. Close ONLY YouTube tab by title -> verify it disappears & Google stays open
+                close_res = self.tools.browser.close_specific_tab("YouTube")
+                self.assertTrue(close_res["ok"])
+                self.assertTrue(close_res.get("verified_removed"))
+                remaining = cdp.get_tab_registry(force=True)
+                self.assertFalse(any(t["tab_id"] == yt_tab["tab_id"] for t in remaining))
+                self.assertTrue(any(t["tab_id"] == g_tab["tab_id"] for t in remaining))
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=4)
+            except Exception:
+                proc.kill()
+            srv.shutdown()
+            srv.server_close()
+            shutil.rmtree(chrome_profile, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()

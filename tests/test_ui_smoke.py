@@ -81,10 +81,25 @@ class RocketUISmokeTest(unittest.TestCase):
             self.assertGreater(orb._teeth, 0.55)
 
             for st in ("Listening", "Thinking", "Executing", "Error", "Idle"):
-                orb.set_state(st)
+                win.home_view.set_status(st)
                 orb._tick()
                 app.processEvents()
             self.assertEqual(orb._state, "Idle")
+
+            # Visual quality presets ("low", "balanced", "high") update stage, orb & pill + timer pauses on hide
+            for q in ("low", "high", "balanced"):
+                win.apply_visual_quality(q)
+                app.processEvents()
+                self.assertEqual(orb._quality, q)
+                self.assertEqual(win.stage_backdrop._quality, q)
+                self.assertEqual(win.home_view.input_pill._quality, q)
+
+            win._switch_page(2)  # Hiding Home page pauses Orb animation timer cleanly
+            app.processEvents()
+            self.assertFalse(orb._timer.isActive())
+            win._switch_page(0)
+            app.processEvents()
+            self.assertTrue(orb._timer.isActive())
 
             win._trigger_roast_mode()
             self.assertEqual(str(win.roast_btn.property("active")), "true")

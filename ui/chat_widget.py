@@ -166,6 +166,8 @@ class HomeChatWidget(QWidget):
         self._weather_bridge.loaded.connect(self._on_weather_loaded)
         self._gpu_mon = _PdhGpuMonitor()
         self._feed_expanded = False
+        self._visual_quality = "balanced"
+        self._current_state = "Idle"
         self._build_ui()
 
         self._clock_timer = QTimer(self)
@@ -423,6 +425,7 @@ class HomeChatWidget(QWidget):
         pill_row.addStretch(1)
 
         pill = GoatInputPillFrame()
+        self.input_pill = pill
         pill.setFixedHeight(54)
         pill.setMinimumWidth(520)
         pill.setMaximumWidth(680)
@@ -535,8 +538,15 @@ class HomeChatWidget(QWidget):
         self.input_box.clear()
         self.send_requested.emit(text)
 
+    def set_visual_quality(self, quality: str) -> None:
+        self._visual_quality = quality if quality in ("low", "balanced", "high") else "balanced"
+        self.orb.set_quality(self._visual_quality)
+        self.input_pill.set_visual_state(self._current_state, self._visual_quality)
+
     def set_status(self, state: str, detail: str = "") -> None:
+        self._current_state = state
         self.orb.set_state(state)
+        self.input_pill.set_visual_state(state, self._visual_quality)
         txt = f"STATUS: {state.upper()}" + (f" — {detail}" if detail else "")
         self.status_label.setText(txt)
 

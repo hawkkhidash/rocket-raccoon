@@ -319,6 +319,14 @@ class GoatCardFrame(QFrame):
         p.setPen(QPen(grad, 1.9))
         p.drawPolygon(poly)
 
+        # Subtle glass top highlight reflection (GPU-light gradient)
+        glass_hi = QLinearGradient(0, m, 0, h * 0.42)
+        glass_hi.setColorAt(0.0, QColor(140, 235, 255, 24))
+        glass_hi.setColorAt(1.0, QColor(140, 235, 255, 0))
+        p.setPen(Qt.NoPen)
+        p.setBrush(glass_hi)
+        p.drawPolygon(poly)
+
         # Bright laser corner accents
         p.setPen(QPen(QColor(210, 252, 255, 230), 2.1))
         p.drawLine(QPointF(m, m + cut_tl + 3.0), QPointF(m + cut_tl, m + 3.0))
@@ -427,11 +435,20 @@ class GoatWindowControlsFrame(QFrame):
 
 
 class GoatInputPillFrame(QFrame):
-    """Bottom floating crimson-red neon stadium pill input container."""
+    """Bottom floating crimson-and-cyan neon stadium pill integrated into the holographic floor."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setAttribute(Qt.WA_TranslucentBackground)
+        self._state = "Idle"
+        self._quality = "balanced"
+
+    def set_visual_state(self, state: str, quality: str = "balanced") -> None:
+        norm_q = quality if quality in ("low", "balanced", "high") else "balanced"
+        if state != self._state or norm_q != self._quality:
+            self._state = state
+            self._quality = norm_q
+            self.update()
 
     def paintEvent(self, event) -> None:  # noqa: N802
         p = QPainter(self)
@@ -441,18 +458,57 @@ class GoatInputPillFrame(QFrame):
         rect = QRectF(3.0, 3.0, w - 6.0, h - 6.0)
 
         p.setPen(Qt.NoPen)
-        p.setBrush(QColor(4, 6, 14, 240))
+        # Floor reflection sheen directly underneath & around pill ends
+        if self._quality != "low":
+            left_glow_col = QColor(0, 229, 255, 115 if self._state == "Listening" else 55)
+            lg = QLinearGradient(0, 0, w, 0)
+            lg.setColorAt(0.0, left_glow_col)
+            lg.setColorAt(0.28, QColor(0, 180, 255, 24))
+            lg.setColorAt(0.72, QColor(255, 24, 52, 24))
+            lg.setColorAt(1.0, QColor(255, 32, 62, 65))
+            p.setBrush(lg)
+            p.drawRoundedRect(QRectF(1.0, 1.0, w - 2.0, h - 2.0), r + 2, r + 2)
+
+        p.setBrush(QColor(4, 7, 16, 242))
         p.drawRoundedRect(rect, r, r)
 
-        # Saturated crimson outer neon glow + crisp white-pink inner border
+        # Dual metallic top reflection inside pill
+        if self._quality == "high":
+            top_sheen = QLinearGradient(0, rect.top(), 0, rect.center().y())
+            top_sheen.setColorAt(0.0, QColor(255, 255, 255, 22))
+            top_sheen.setColorAt(1.0, QColor(255, 255, 255, 0))
+            p.setBrush(top_sheen)
+            p.drawRoundedRect(rect, r, r)
+
+        # State-responsive dual-color neon perimeter
         p.setBrush(Qt.NoBrush)
-        p.setPen(QPen(QColor(255, 16, 40, 85), 8.0))
-        p.drawRoundedRect(rect, r, r)
+        if self._state == "Listening":
+            bloom_col = QColor(0, 225, 255, 110)
+            c0, c1, c2 = "#00F2FF", "#7BF4FF", "#FF2444"
+            # Blue ring around mic capsule end
+            p.setPen(QPen(QColor(0, 235, 255, 165), 2.2))
+            p.drawEllipse(QPointF(29.0, h / 2.0), 21.5, 21.5)
+        elif self._state == "Executing":
+            bloom_col = QColor(0, 235, 255, 100)
+            c0, c1, c2 = "#00F2FF", "#FFFFFF", "#FF2040"
+        elif self._state == "Error":
+            bloom_col = QColor(255, 36, 48, 120)
+            c0, c1, c2 = "#FF2038", "#FF9040", "#FF2038"
+        elif self._state == "Thinking":
+            bloom_col = QColor(120, 110, 255, 80)
+            c0, c1, c2 = "#00E5FF", "#B86BFF", "#FF2848"
+        else:
+            bloom_col = QColor(255, 18, 44, 75)
+            c0, c1, c2 = "#00E5FF", "#FF6B84", "#FF1E38"
+
+        if self._quality != "low":
+            p.setPen(QPen(bloom_col, 7.5))
+            p.drawRoundedRect(rect, r, r)
 
         grad = QLinearGradient(0, 0, w, 0)
-        grad.setColorAt(0.0, QColor("#FF1E38"))
-        grad.setColorAt(0.5, QColor("#FF7082"))
-        grad.setColorAt(1.0, QColor("#FF1E38"))
+        grad.setColorAt(0.0, QColor(c0))
+        grad.setColorAt(0.42, QColor(c1))
+        grad.setColorAt(1.0, QColor(c2))
         p.setPen(QPen(grad, 2.0))
         p.drawRoundedRect(rect, r, r)
 

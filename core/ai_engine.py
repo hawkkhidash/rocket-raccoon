@@ -6,6 +6,7 @@ import json
 import re
 import threading
 import time
+import urllib.parse
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
@@ -644,6 +645,37 @@ class AIEngine:
                 error="" if tool_res.get("cancelled") else tool_res.get("error", ""),
             )
 
+        # 0. Stop scrolling immediately ("stop scrolling", "stop scroll")
+        if low_clean in ("stop scrolling", "stop scroll", "halt scrolling"):
+            res = self.tools.browser.stop_scrolling()
+            return _respond(res, "stop_scrolling")
+
+        # 0a. Compound "open <site> and search (for) <query>" ("open YouTube and search for Minecraft")
+        m_compound = re.match(
+            r"^(?:open|go\s+to|launch)\s+(youtube|google|amazon|wikipedia)\s+and\s+search(?:\s+for)?\s+(.+)$",
+            low_clean,
+        )
+        if m_compound:
+            site_kw = m_compound.group(1).strip()
+            q = m_compound.group(2).strip(" .!?")
+            encoded_q = urllib.parse.quote_plus(q)
+            site_urls = {
+                "youtube": f"https://www.youtube.com/results?search_query={encoded_q}",
+                "google": f"https://www.google.com/search?q={encoded_q}",
+                "amazon": f"https://www.amazon.com/s?k={encoded_q}",
+                "wikipedia": f"https://en.wikipedia.org/w/index.php?search={encoded_q}",
+            }
+            if status_callback:
+                status_callback(f"Opening {site_kw.title()} & searching {q}")
+            res = self.tools.browser.open_new_tab(url=site_urls[site_kw])
+            if res.get("ok"):
+                return AIResponse(
+                    text=f"Opened {site_kw.title()} and searched for `{q}`.",
+                    used_tools=["browser_control"],
+                    online=online,
+                )
+            return AIResponse(text=res.get("error", "Could not search that site."), used_tools=["browser_control"], online=online, error=res.get("error", ""))
+
         # 1. Close ALL tabs (ALWAYS requires explicit confirmation inside close_all_tabs)
         if re.match(r"^close\s+(?:all|every)(?:\s+open|\s+browser|\s+chrome|\s+edge)?\s+tabs?(?:\s+please)?$", low_clean):
             if status_callback:
@@ -665,6 +697,25 @@ class AIEngine:
                 status_callback("Closing last tab")
             res = self.tools.browser.close_last_tab()
             return _respond(res, "close_last_tab")
+
+        # 3a. Close a specific named/numbered tab ("close the tab that has Google open", "close YouTube tab")
+        m_csp = (
+            re.match(r"^close\s+(?:the\s+)?tab\s+(?:that\s+has|with|for|named|called)\s+(.+?)(?:\s+open)?$", low_clean)
+            or re.match(r"^close\s+(?:the\s+)?(.+?)\s+tab$", low_clean)
+        )
+        if m_csp:
+            tab_tgt = m_csp.group(1).strip()
+            if tab_tgt not in ("this", "the", "current", "active", "last", "newest", "latest", "closed"):
+                if status_callback:
+                    status_callback(f"Closing '{tab_tgt}' tab")
+                res = self.tools.browser.close_specific_tab(tab_tgt)
+                if res.get("ok"):
+                    return AIResponse(
+                        text=self.personality.format_tool_quip("close_specific_tab", tab=res.get("closed_tab", tab_tgt)),
+                        used_tools=["browser_control"],
+                        online=online,
+                    )
+                return AIResponse(text=res.get("error", "Could not close that tab."), used_tools=["browser_control"], online=online, error="" if res.get("cancelled") else res.get("error", ""))
 
         # 3. Close THIS / current / active tab (NEVER closes the browser app itself)
         if re.match(r"^close\s+(?:this|the|current|active)?\s*tab(?:\s+please)?$", low_clean):
@@ -736,13 +787,13 @@ class AIEngine:
             res = self.tools.browser.go_forward()
             return _respond(res, "go_forward")
 
-        # 11. List or switch named tab ("List tabs", "Switch to tab 2")
-        if low_clean in ("list tabs", "list open tabs", "show open tabs", "what tabs are open"):
+        # 11. List or switch named/numbered tab ("List tabs", "Switch to tab 2", "Switch to YouTube", "Switch to the YouTube tab")
+        if low_clean in ("list tabs", "list open tabs", "show open tabs", "what tabs are open", "list all open tabs"):
             res = self.tools.browser.list_tabs()
             if res.get("ok"):
                 tabs = res.get("tabs") or []
                 if tabs:
-                    preview = ", ".join(f"{t['index']}. {t['name']}" for t in tabs[:8])
+                    preview = ", ".join(f"{t['index']}. {t['title']}" for t in tabs[:10])
                     return AIResponse(
                         text=f"{res.get('browser', 'Browser')} has {len(tabs)} tab(s): {preview}",
                         used_tools=["browser_control"],
@@ -755,12 +806,126 @@ class AIEngine:
                 )
             return AIResponse(text=res.get("error", "No browser open."), used_tools=["browser_control"], online=online)
 
-        m_tab_sw = re.match(r"^(?:switch|go)\s+to\s+tab\s+(.+)$", low_clean)
+        m_tab_sw = (
+            re.match(r"^(?:switch|go)\s+to\s+tab\s+(?:number\s+)?(.+)$", low_clean)
+            or re.match(r"^(?:switch|go)\s+to\s+(?:the\s+)?(.+?)\s+tab$", low_clean)
+            or re.match(r"^(?:switch|go)\s+to\s+(youtube|google|amazon|wikipedia|github|gmail)$", low_clean)
+        )
         if m_tab_sw:
             res = self.tools.browser.switch_to_tab(m_tab_sw.group(1).strip())
             if res.get("ok"):
                 return AIResponse(text=f"Switched to tab `{res.get('active_tab') or m_tab_sw.group(1).strip()}`.", used_tools=["browser_control"], online=online)
             return AIResponse(text=res.get("error", "Could not switch tab."), used_tools=["browser_control"], online=online, error=res.get("error", ""))
+
+        # 12. Scroll control ("scroll down", "scroll up slowly", "scroll halfway down", "scroll continuously until I say stop")
+        if re.match(r"^(?:scroll|keep\s+scrolling)\b", low_clean) or low_clean in ("back to top", "go to bottom"):
+            mode = "down"
+            if "continuous" in low_clean or "until i say stop" in low_clean or low_clean.startswith("keep scrolling"):
+                mode = "continuous_up" if "up" in low_clean else "continuous_down"
+            elif "bottom" in low_clean or "end" in low_clean:
+                mode = "bottom"
+            elif "top" in low_clean:
+                mode = "top"
+            elif "half" in low_clean:
+                mode = "half"
+            elif any(k in low_clean for k in ("little", "slightly", "bit")):
+                mode = "little_up" if "up" in low_clean else "little_down"
+            elif "slow" in low_clean:
+                mode = "slow_up" if "up" in low_clean else "slow_down"
+            elif "up" in low_clean:
+                mode = "up"
+            if status_callback:
+                status_callback("Scrolling browser page")
+            res = self.tools.browser.scroll_page(mode=mode)
+            if res.get("ok"):
+                if mode.startswith("continuous"):
+                    return AIResponse(
+                        text="Scrolling continuously now—just say `Stop` whenever you want me to freeze.",
+                        used_tools=["browser_control"],
+                        online=online,
+                    )
+                return AIResponse(
+                    text=self.personality.format_tool_quip("scroll_page", mode=mode.replace("_", " ")),
+                    used_tools=["browser_control"],
+                    online=online,
+                )
+            return AIResponse(text=res.get("error", "Could not scroll page."), used_tools=["browser_control"], online=online, error=res.get("error", ""))
+
+        # 13. Click / Open Links, Videos, Search Results & Buttons
+        ordinal_words = {"first": 1, "1st": 1, "second": 2, "2nd": 2, "third": 3, "3rd": 3, "fourth": 4, "4th": 4, "fifth": 5, "5th": 5}
+        in_new_tab = "in a new tab" in low_clean or "new tab" in low_clean
+        cleaned_link_phrase = re.sub(r"\s+in\s+(?:a\s+)?new\s+tab$", "", low_clean).strip()
+
+        m_ord = re.match(r"^(?:open|click)\s+(?:the\s+)?(first|1st|second|2nd|third|3rd|fourth|4th|fifth|5th)\s+(?:link|result|item|video)$", cleaned_link_phrase)
+        if m_ord:
+            idx = ordinal_words[m_ord.group(1)]
+            kind = "video" if cleaned_link_phrase.endswith("video") else "any"
+            res = self.tools.browser.click_or_open_link(ordinal=idx, kind=kind, new_tab=in_new_tab)
+            if res.get("needs_clarification"):
+                opts = ", ".join(f"`{c['title']}`" for c in res.get("candidates", []))
+                return AIResponse(text=f"{res['error']} Candidates: {opts}", used_tools=["browser_control"], online=online)
+            if res.get("ok"):
+                return AIResponse(text=self.personality.format_tool_quip("click_link", title=res.get("title", "link")), used_tools=["browser_control"], online=online)
+            return AIResponse(text=res.get("error", "Could not open that link."), used_tools=["browser_control"], online=online, error=res.get("error", ""))
+
+        if cleaned_link_phrase in ("open this video", "open the video", "play this video"):
+            res = self.tools.browser.click_or_open_link(kind="video", new_tab=in_new_tab)
+            if res.get("ok"):
+                return AIResponse(text=self.personality.format_tool_quip("click_link", title=res.get("title", "video")), used_tools=["browser_control"], online=online)
+            return AIResponse(text=res.get("error", "Could not open video."), used_tools=["browser_control"], online=online, error=res.get("error", ""))
+
+        if cleaned_link_phrase in ("open the selected result", "open selected result", "open selected link", "open this link"):
+            res = self.tools.browser.click_or_open_link(selected_only=True, new_tab=in_new_tab)
+            if res.get("ok"):
+                return AIResponse(text=self.personality.format_tool_quip("click_link", title=res.get("title", "link")), used_tools=["browser_control"], online=online)
+            return AIResponse(text=res.get("error", "No selected link found."), used_tools=["browser_control"], online=online, error=res.get("error", ""))
+
+        m_btn = re.match(r"^(?:click|press)\s+(?:the\s+)?(.+?)\s+button$", cleaned_link_phrase)
+        if m_btn:
+            res = self.tools.browser.click_or_open_link(query=m_btn.group(1).strip(), kind="button", new_tab=in_new_tab)
+            if res.get("needs_clarification"):
+                opts = ", ".join(f"`{c['title']}`" for c in res.get("candidates", []))
+                return AIResponse(text=f"{res['error']} Candidates: {opts}", used_tools=["browser_control"], online=online)
+            if res.get("ok"):
+                return AIResponse(text=self.personality.format_tool_quip("click_link", title=res.get("title", "button")), used_tools=["browser_control"], online=online)
+            return AIResponse(text=res.get("error", "Could not find that button."), used_tools=["browser_control"], online=online, error=res.get("error", ""))
+
+        m_link_q = re.match(r"^(?:open|click)\s+(?:the\s+)?link\s+(?:about|for|to)\s+(.+)$", cleaned_link_phrase)
+        if m_link_q:
+            res = self.tools.browser.click_or_open_link(query=m_link_q.group(1).strip(), kind="link", new_tab=in_new_tab)
+            if res.get("needs_clarification"):
+                opts = ", ".join(f"`{c['title']}`" for c in res.get("candidates", []))
+                return AIResponse(text=f"{res['error']} Candidates: {opts}", used_tools=["browser_control"], online=online)
+            if res.get("ok"):
+                return AIResponse(text=self.personality.format_tool_quip("click_link", title=res.get("title", "link")), used_tools=["browser_control"], online=online)
+            return AIResponse(text=res.get("error", "Could not find that link."), used_tools=["browser_control"], online=online, error=res.get("error", ""))
+
+        # 14. Intelligent In-Site Search ("search for <q>" searches active YouTube/Google/Amazon/Wikipedia tab; explicit "google <q>" opens Google)
+        m_explicit_google = re.match(r"^(?:search\s+(?:on\s+)?google\s+(?:for\s+)?|google\s+)(.+)$", low_clean)
+        if m_explicit_google:
+            q = re.sub(r"\s+on\s+google$", "", m_explicit_google.group(1).strip()).strip(" .!?")
+            if q:
+                if status_callback:
+                    status_callback(f"Searching Google for {q}")
+                res = self.tools.web.search(q, open_in_browser=True)
+                if res.get("ok"):
+                    return AIResponse(text=f"Searching Google for `{q}`.", used_tools=["web_search"], online=online)
+
+        m_site_search = re.match(r"^search(?:\s+the\s+web)?\s+(?:for\s+)?(.+)$", low_clean)
+        if m_site_search:
+            q = m_site_search.group(1).strip(" .!?")
+            if q:
+                if status_callback:
+                    status_callback(f"Searching for {q}")
+                res = self.tools.browser.search_in_active_site(q)
+                if res.get("ok"):
+                    note = f" ({res['note']})" if res.get("note") else ""
+                    return AIResponse(
+                        text=self.personality.format_tool_quip("site_search", site=res.get("site", "active site"), query=q) + note,
+                        used_tools=["browser_control"],
+                        online=online,
+                    )
+                return AIResponse(text=res.get("error", "Search failed."), used_tools=["browser_control"], online=online, error=res.get("error", ""))
 
         return None
 
@@ -924,16 +1089,17 @@ class AIEngine:
         """Execute crisp unambiguous local Windows actions instantly without waiting on cloud LLM."""
         low = text.lower().strip()
         low_clean = re.sub(r"^(?:hey\s+rocket[,\s]*|rocket[,\s]*)", "", low).strip().rstrip(".!?")
-        if not low_clean or len(low_clean.split()) > 10:
-            return None
-        # Multi-step sentences still go to the full AI brain
-        if any(sep in low_clean for sep in (" and ", " then ", " because ", " why ", " how ")):
+        if not low_clean or len(low_clean.split()) > 18:
             return None
 
-        # 0. Dedicated Browser Tab & Navigation Intents (BEFORE window/close_app intents!)
+        # 0. Dedicated Browser, Scrolling, Link & Active-Site Search Intents (includes compound "open X and search for Y")
         brw_resp = self._try_browser_intent(low_clean, status_callback=status_callback, online=online)
         if brw_resp is not None:
             return brw_resp
+
+        # Multi-step sentences still go to the full AI brain
+        if any(sep in low_clean for sep in (" and ", " then ", " because ", " why ", " how ")):
+            return None
 
         # 0b. Dedicated Window Control Intents (Minimize/Maximize/Restore/Switch/Hide/Close Window)
         win_resp = self._try_window_intent(low_clean, status_callback=status_callback, online=online)
@@ -972,6 +1138,8 @@ class AIEngine:
                 target = "documents"
             elif norm_alias in ("picture", "picture folder", "pictures folder", "photos folder", "photos"):
                 target = "pictures"
+            elif norm_alias in ("files", "my files", "file explorer"):
+                target = "home"
 
             if "settings" in target and not self._looks_like_folder_or_path(target):
                 if status_callback:

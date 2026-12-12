@@ -78,6 +78,7 @@ class AssistantOrbWidget(QWidget):
         self._light_energy = 0.25
         self._exec_burst = 0.0
         self._error_pulse = 0.0
+        self._quality = "balanced"
 
         # Pre-computed floating holographic particle seeds (static positions around perimeter)
         self._particle_seeds = [
@@ -91,11 +92,44 @@ class AssistantOrbWidget(QWidget):
             (0.36, 0.78, 1.6, 4.1, True),
             (-0.18, -0.82, 1.8, 3.5, False),
             (0.22, -0.82, 1.8, 5.0, True),
+            (-0.92, -0.22, 1.5, 1.1, True),
+            (0.92, -0.20, 1.5, 2.4, False),
+            (-0.50, 0.72, 2.1, 4.6, False),
+            (0.52, 0.72, 2.1, 0.4, True),
+            (-0.46, -0.68, 1.7, 2.9, True),
+            (0.48, -0.68, 1.7, 5.5, False),
         ]
 
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._tick)
-        self._timer.start(45)  # Smooth cinematic idle ambient lighting + natural blinking (~22fps)
+        self._apply_timer_interval()
+
+    def _apply_timer_interval(self) -> None:
+        if not self.isVisible():
+            return
+        if self._quality == "low":
+            interval = 48 if self._state == "Speaking" else 75
+        elif self._quality == "high":
+            interval = 24 if self._state == "Speaking" else 32
+        else:
+            interval = 30 if self._state == "Speaking" else 44
+        self._timer.start(interval)
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        self._apply_timer_interval()
+
+    def hideEvent(self, event) -> None:  # noqa: N802
+        self._timer.stop()
+        super().hideEvent(event)
+
+    def set_quality(self, quality: str) -> None:
+        q = quality if quality in ("low", "balanced", "high") else "balanced"
+        if q != self._quality:
+            self._quality = q
+            self._stage_cache_key = None
+            self._apply_timer_interval()
+            self.update()
 
     def set_theme_colors(self, primary_hex: str, secondary_hex: str) -> None:
         self._primary = QColor(primary_hex)
@@ -117,8 +151,7 @@ class AssistantOrbWidget(QWidget):
             self._pressed_target = 0.0
             self._speech_energy_target = 0.0
         if state != prev:
-            interval = 33 if state == "Speaking" else 45
-            self._timer.start(interval)
+            self._apply_timer_interval()
             self.update()
 
     def set_audio_level(self, level: float) -> None:
@@ -562,8 +595,8 @@ class AssistantOrbWidget(QWidget):
             p.setPen(QPen(QColor(255, 52, 42, ea), 2.6))
             p.drawEllipse(QPointF(cx, cy), halo_r * 0.92, halo_r * 0.92)
 
-        # Subtle cone volumetric pulse synchronized with Speaking/Executing
-        if le > 0.35:
+        # Subtle cone volumetric pulse synchronized with Speaking/Executing (skipped in Low mode)
+        if self._quality != "low" and le > 0.35:
             podium_y = h - 44.0
             sweep_f = 1.0 - ((self._phase * 0.20) % 1.0)
             sy = cy + halo_r * 0.50 + (podium_y - (cy + halo_r * 0.50)) * sweep_f
@@ -572,9 +605,18 @@ class AssistantOrbWidget(QWidget):
             p.setPen(QPen(QColor(0, 225, 255, sa), 1.8))
             p.drawLine(QPointF(cx - shw, sy), QPointF(cx + shw, sy))
 
-        # Floating glowing particles drifting around perimeter (never over face)
+        # Dynamic crimson/cyan silhouette rim glow hugging ears & shoulders (strictly outside face)
+        if self._quality != "low":
+            rim_l = QRectF(cx - halo_r * 0.55, cy - halo_r * 0.50, halo_r * 1.10, halo_r * 1.04)
+            p.setPen(QPen(QColor(255, 28, 58, int(45 + 65 * le)), 4.5, Qt.SolidLine, Qt.RoundCap))
+            p.drawArc(rim_l, 138 * 16, 62 * 16)
+            p.setPen(QPen(QColor(0, 220, 255, int(45 + 65 * le)), 4.5, Qt.SolidLine, Qt.RoundCap))
+            p.drawArc(rim_l, -20 * 16, 62 * 16)
+
+        # Floating glowing particles drifting around perimeter (scaled by quality preset)
         p.setPen(Qt.NoPen)
-        for sx_f, sy_f, sr, seed, is_red in self._particle_seeds:
+        p_limit = 5 if self._quality == "low" else (11 if self._quality == "balanced" else len(self._particle_seeds))
+        for sx_f, sy_f, sr, seed, is_red in self._particle_seeds[:p_limit]:
             rise = ((self._phase * 0.045 + seed * 0.17) % 0.16) - 0.08
             sway = math.sin(self._phase * 0.65 + seed) * 4.5
             px = cx + sx_f * halo_r + sway
@@ -658,6 +700,21 @@ class AssistantOrbWidget(QWidget):
                 p.drawEllipse(QPointF(gx, gy), halo_r * 0.011, halo_r * 0.011)
                 p.setBrush(QColor(255, 235, 240, glint_alpha))
                 p.drawEllipse(QPointF(gx - halo_r * 0.004, gy - halo_r * 0.004), halo_r * 0.0045, halo_r * 0.0045)
+
+        # C2. Metallic goggle lens specular sheen (balanced/high quality, subtle cyber reflection)
+        if self._quality != "low":
+            p.save()
+            p.setCompositionMode(QPainter.CompositionMode_Plus)
+            goggle_sheen_a = int(38 + 42 * self._light_energy)
+            for gx_n, gy_n, col in [
+                (0.422, 0.392, QColor(255, 110, 130, goggle_sheen_a)),
+                (0.576, 0.390, QColor(90, 232, 255, goggle_sheen_a)),
+            ]:
+                gx = cx + (gx_n - 0.5) * 2.0 * halo_r
+                gy = cy + (gy_n - 0.5) * 2.0 * halo_r
+                p.setPen(QPen(col, 1.5, Qt.SolidLine, Qt.RoundCap))
+                p.drawLine(QPointF(gx - halo_r * 0.030, gy + halo_r * 0.012), QPointF(gx + halo_r * 0.018, gy - halo_r * 0.016))
+            p.restore()
 
         # D. Phoneme-Driven Mouth Shapes (A/E/I/O/U, Teeth, Pressed M/B/P, Neutral)
         mx = cx - 0.008 * halo_r

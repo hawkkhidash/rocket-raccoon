@@ -188,13 +188,13 @@ class ToolRegistry:
                 "function": {
                     "name": "browser_control",
                     "description": (
-                        "Control browser tabs and navigation cleanly (Chrome, Edge, Brave, Firefox, Opera). "
-                        "Use 'close_current_tab' for 'close this tab' (NEVER close_app/close_window for tabs), "
-                        "'close_last_tab' for closing the rightmost/most recently opened tab, "
-                        "'close_all_tabs' (with confirmation) for closing all open tabs, "
-                        "'next_tab', 'previous_tab', 'reopen_closed_tab', 'open_new_tab', "
-                        "'refresh_tab', 'go_back', 'go_forward', 'list_tabs', 'switch_to_tab', "
-                        "or 'close_browser' ONLY when user explicitly says 'Close Chrome' / quit the browser."
+                        "Control browser tabs, scrolling, link clicking, and in-site search across Chrome/Edge/Firefox. "
+                        "Actions: 'close_current_tab', 'close_specific_tab' (target=tab title/url/index), "
+                        "'close_last_tab', 'close_all_tabs' (with confirmation), 'next_tab', 'previous_tab', "
+                        "'reopen_closed_tab', 'open_new_tab', 'refresh_tab', 'go_back', 'go_forward', "
+                        "'list_tabs', 'switch_to_tab' (target=name/number), 'scroll_page' (scroll_mode), "
+                        "'stop_scrolling', 'search_in_active_site' (query inside active YouTube/Google/Amazon/Wikipedia tab), "
+                        "'click_link' (ordinal/query/kind/new_tab/selected_only), or 'close_browser' ONLY when explicitly closing Chrome."
                     ),
                     "parameters": {
                         "type": "object",
@@ -203,6 +203,7 @@ class ToolRegistry:
                                 "type": "string",
                                 "enum": [
                                     "close_current_tab",
+                                    "close_specific_tab",
                                     "close_last_tab",
                                     "close_all_tabs",
                                     "next_tab",
@@ -214,14 +215,29 @@ class ToolRegistry:
                                     "go_forward",
                                     "list_tabs",
                                     "switch_to_tab",
+                                    "scroll_page",
+                                    "stop_scrolling",
+                                    "search_in_active_site",
+                                    "click_link",
                                     "close_browser",
                                 ],
-                                "description": "Browser tab or navigation action to perform.",
+                                "description": "Browser tab, scrolling, search, or link action to perform.",
                             },
                             "target": {
                                 "type": "string",
-                                "description": "Optional URL for open_new_tab or tab name/number for switch_to_tab.",
+                                "description": "URL, query, or tab title/number depending on action.",
                             },
+                            "scroll_mode": {
+                                "type": "string",
+                                "enum": [
+                                    "down", "up", "slow_down", "slow_up", "little_down",
+                                    "little_up", "bottom", "top", "half", "continuous_down", "continuous_up",
+                                ],
+                            },
+                            "ordinal": {"type": "integer", "description": "1-based link index (1=first link, 2=second link)."},
+                            "kind": {"type": "string", "enum": ["any", "link", "button", "video"]},
+                            "new_tab": {"type": "boolean"},
+                            "selected_only": {"type": "boolean"},
                             "browser": {
                                 "type": "string",
                                 "description": "Optional browser hint (e.g. 'chrome', 'edge', 'firefox', 'brave').",
@@ -590,6 +606,8 @@ class ToolRegistry:
                 brw = str(args.get("browser", "")).strip()
                 if act == "close_current_tab":
                     return self.browser.close_current_tab(browser=brw)
+                if act == "close_specific_tab":
+                    return self.browser.close_specific_tab(target=tgt, browser=brw)
                 if act == "close_last_tab":
                     return self.browser.close_last_tab(browser=brw)
                 if act == "close_all_tabs":
@@ -612,6 +630,22 @@ class ToolRegistry:
                     return self.browser.list_tabs(browser=brw)
                 if act == "switch_to_tab":
                     return self.browser.switch_to_tab(target=tgt, browser=brw)
+                if act == "scroll_page":
+                    return self.browser.scroll_page(mode=str(args.get("scroll_mode") or tgt or "down"), browser=brw)
+                if act == "stop_scrolling":
+                    return self.browser.stop_scrolling()
+                if act == "search_in_active_site":
+                    return self.browser.search_in_active_site(query=tgt, browser=brw)
+                if act == "click_link":
+                    ord_val = args.get("ordinal")
+                    return self.browser.click_or_open_link(
+                        ordinal=int(ord_val) if ord_val is not None else None,
+                        query=tgt,
+                        kind=str(args.get("kind", "any")),
+                        new_tab=bool(args.get("new_tab", False)),
+                        selected_only=bool(args.get("selected_only", False)),
+                        browser=brw,
+                    )
                 if act == "close_browser":
                     return self.browser.close_browser(browser_name=brw or tgt or "chrome")
                 return {"ok": False, "error": f"Unknown browser_control action '{act}'."}
