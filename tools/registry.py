@@ -176,8 +176,28 @@ class ToolRegistry:
             {
                 "type": "function",
                 "function": {
+                    "name": "open_path",
+                    "description": (
+                        "Open an allowed folder in Windows Explorer (e.g. Downloads, Desktop, Documents, Gaming) "
+                        "or open a file with its default Windows app. Use this whenever the user says 'open <folder>' or 'open <file>'."
+                    ),
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "path": {
+                                "type": "string",
+                                "description": "Folder/file name or path (e.g. 'Downloads', 'Desktop/Gaming', 'report.pdf').",
+                            }
+                        },
+                        "required": ["path"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
                     "name": "list_directory",
-                    "description": "List files and folders inside an allowed user directory (e.g. Desktop, Downloads, Documents).",
+                    "description": "List file names inside a directory without opening Explorer (use open_path when asked to open a folder).",
                     "parameters": {
                         "type": "object",
                         "properties": {
@@ -420,6 +440,8 @@ class ToolRegistry:
                 return self.system.control_volume(str(args.get("action", "status")), args.get("level"))
             if name == "control_media":
                 return self.system.control_media(str(args.get("action", "play_pause")))
+            if name == "open_path":
+                return self.files.open_path(str(args.get("path", "")))
             if name == "list_directory":
                 return self.files.list_directory(
                     str(args.get("directory", "")),

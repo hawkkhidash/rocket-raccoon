@@ -488,6 +488,25 @@ class AIEngine:
 
     # --- Instant Local Fast-Path (<10ms zero-latency reflex actions) ----------------
 
+    @staticmethod
+    def _is_likely_website(target: str) -> bool:
+        t = target.strip().lower()
+        if t.startswith(("http://", "https://", "www.")):
+            return True
+        if " " in t or "\\" in t or "/" in t:
+            return False
+        web_tlds = (".com", ".org", ".net", ".io", ".ai", ".dev", ".edu", ".gov", ".co", ".in", ".uk", ".tv", ".me")
+        return any(t.endswith(tld) or f"{tld}/" in t for tld in web_tlds)
+
+    @staticmethod
+    def _looks_like_folder_or_path(target: str) -> bool:
+        t = re.sub(r"^(?:the|my|a|an)\s+", "", target.strip().lower()).strip()
+        if any(tok in t.split() for tok in ("folder", "directory", "dir")):
+            return True
+        if "\\" in t or "/" in t or ":" in t:
+            return True
+        return t in {"desktop", "downloads", "download", "documents", "document", "pictures", "photos", "videos", "music", "home"}
+
     def _try_fast_local_command(
         self,
         text: str,
@@ -497,17 +516,26 @@ class AIEngine:
         """Execute crisp unambiguous local Windows actions instantly without waiting on cloud LLM."""
         low = text.lower().strip()
         low_clean = re.sub(r"^(?:hey\s+rocket[,\s]*|rocket[,\s]*)", "", low).strip().rstrip(".!?")
-        if not low_clean or len(low_clean.split()) > 8:
+        if not low_clean or len(low_clean.split()) > 9:
             return None
         # Multi-step sentences still go to the full AI brain
         if any(sep in low_clean for sep in (" and ", " then ", " because ", " why ", " how ")):
             return None
 
-        # 1. Open app / website / Windows Settings
-        m_open = re.match(r"^(?:open|launch|start)\s+(.+)$", low_clean)
+        # 1. Open app / folder / file / website / Windows Settings
+        m_open = re.match(r"^(?:open|launch|start|show(?:\s+me)?)\s+(.+)$", low_clean)
         if m_open:
             target = m_open.group(1).strip()
-            if "settings" in target:
+            # Map friendly singular typos like "download folder" -> "downloads"
+            norm_alias = re.sub(r"^(?:the|my|a|an)\s+", "", target.lower()).strip()
+            if norm_alias in ("download", "download folder", "downloads folder", "my downloads"):
+                target = "downloads"
+            elif norm_alias in ("document", "document folder", "documents folder"):
+                target = "documents"
+            elif norm_alias in ("picture", "picture folder", "pictures folder", "photos folder", "photos"):
+                target = "pictures"
+
+            if "settings" in target and not self._looks_like_folder_or_path(target):
                 if status_callback:
                     status_callback("Opening Windows Settings")
                 res = self.tools.system.open_windows_settings(target.replace("settings", "").strip() or "main")
@@ -517,7 +545,26 @@ class AIEngine:
                         used_tools=["open_windows_settings"],
                         online=online,
                     )
-            if "." in target and " " not in target:
+
+            if self._looks_like_folder_or_path(target):
+                if status_callback:
+                    status_callback(f"Opening {target}")
+                res = self.tools.files.open_path(target)
+                if res.get("ok"):
+                    q_cat = "open_folder" if res.get("kind") == "folder" else "open_file"
+                    return AIResponse(
+                        text=self.personality.format_tool_quip(q_cat, name=res["name"]),
+                        used_tools=["open_path"],
+                        online=online,
+                    )
+                return AIResponse(
+                    text=res.get("error", f"Could not open '{target}'."),
+                    used_tools=["open_path"],
+                    online=online,
+                    error=res.get("error", ""),
+                )
+
+            if self._is_likely_website(target):
                 if status_callback:
                     status_callback(f"Opening {target}")
                 res = self.tools.apps.open_website(target)
@@ -527,6 +574,7 @@ class AIEngine:
                         used_tools=["open_website"],
                         online=online,
                     )
+
             if status_callback:
                 status_callback(f"Launching {target}")
             res = self.tools.apps.open_app(target)
@@ -534,6 +582,16 @@ class AIEngine:
                 return AIResponse(
                     text=self.personality.format_tool_quip("open_app", app=res["app"].title()),
                     used_tools=["open_app"],
+                    online=online,
+                )
+
+            # Fallback to folder/file open if user meant an allowed folder/file (e.g. "open Gaming" or "open report.pdf")
+            f_res = self.tools.files.open_path(target)
+            if f_res.get("ok"):
+                q_cat = "open_folder" if f_res.get("kind") == "folder" else "open_file"
+                return AIResponse(
+                    text=self.personality.format_tool_quip(q_cat, name=f_res["name"]),
+                    used_tools=["open_path"],
                     online=online,
                 )
             # If unknown alias locally, let cloud AI / app finder search smartly when online
@@ -658,15 +716,21 @@ class AIEngine:
         # Strip optional wake prefix
         low_clean = re.sub(r"^(hey\s+rocket[,\s]*|rocket[,\s]*)", "", low).strip()
 
-        # 1. Open app / website
-        m_open = re.match(r"^(?:open|launch|start)\s+(.+)$", low_clean)
+        # 1. Open app / folder / file / website
+        m_open = re.match(r"^(?:open|launch|start|show(?:\s+me)?)\s+(.+)$", low_clean)
         if m_open:
             target = m_open.group(1).strip(" .!?")
-            if "settings" in target:
+            if "settings" in target and not self._looks_like_folder_or_path(target):
                 res = self.tools.system.open_windows_settings(target.replace("settings", "").strip() or "main")
                 if res.get("ok"):
                     return AIResponse(text=f"Windows Settings ({res['page']}) coming up.", used_tools=["open_windows_settings"], online=False)
-            if "." in target and " " not in target:
+            if self._looks_like_folder_or_path(target):
+                res = self.tools.files.open_path(target)
+                if res.get("ok"):
+                    q_cat = "open_folder" if res.get("kind") == "folder" else "open_file"
+                    return AIResponse(text=self.personality.format_tool_quip(q_cat, name=res["name"]), used_tools=["open_path"], online=False)
+                return AIResponse(text=res.get("error", f"Could not open '{target}'."), used_tools=["open_path"], online=False, error=res.get("error", ""))
+            if self._is_likely_website(target):
                 res = self.tools.apps.open_website(target)
                 if res.get("ok"):
                     return AIResponse(text=f"Opening `{res['url']}` in your browser.", used_tools=["open_website"], online=False)
@@ -677,6 +741,10 @@ class AIEngine:
                     used_tools=["open_app"],
                     online=False,
                 )
+            f_res = self.tools.files.open_path(target)
+            if f_res.get("ok"):
+                q_cat = "open_folder" if f_res.get("kind") == "folder" else "open_file"
+                return AIResponse(text=self.personality.format_tool_quip(q_cat, name=f_res["name"]), used_tools=["open_path"], online=False)
             return AIResponse(
                 text=f"Couldn't launch `{target}` locally: {res.get('error', 'not found')}",
                 used_tools=["open_app"],

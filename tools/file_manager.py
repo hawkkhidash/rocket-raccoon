@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import hashlib
+import os
+import re
 import shutil
 from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from send2trash import send2trash
 
@@ -67,6 +69,111 @@ class FileManager:
             "modified_ts": stat.st_mtime,
             "extension": p.suffix.lower(),
         }
+
+    def open_path(self, path_or_name: str, launcher: Callable[[str], None] | None = None) -> dict[str, Any]:
+        """Open an allowed folder in Windows Explorer or launch an allowed file in its default app."""
+        raw = (path_or_name or "").strip().strip('"').strip("'")
+        if not raw:
+            return {"ok": False, "error": "Folder or file path cannot be empty."}
+
+        low = raw.lower()
+        prefer_dir = any(k in low for k in ("folder", "directory", "dir"))
+        cleaned = re.sub(r"^(?:the|my|a|an)\s+", "", low).strip()
+        cleaned = re.sub(r"^(?:folder|directory)\s+(?:called|named)?\s*", "", cleaned).strip()
+        cleaned = re.sub(r"\s+(?:folder|directory)$", "", cleaned).strip()
+        singular_aliases = {
+            "download": "downloads",
+            "document": "documents",
+            "picture": "pictures",
+            "photo": "pictures",
+            "photos": "pictures",
+            "video": "videos",
+        }
+        lookup_term = singular_aliases.get(cleaned, cleaned) or raw
+
+        target: Path | None = None
+        for candidate_str in dict.fromkeys([raw, lookup_term]):
+            cand_p = Path(candidate_str).expanduser()
+            try:
+                resolved = self.guard.resolve_user_path(candidate_str)
+                if resolved.exists():
+                    target = resolved
+                    break
+            except PermissionErrorBlocked as exc:
+                if cand_p.is_absolute():
+                    return {"ok": False, "error": str(exc)}
+                continue
+            except ValueError:
+                continue
+
+        # Also check direct child of any configured allowed root before recursive search
+        if target is None:
+            for root in self.guard.get_allowed_roots():
+                for candidate_str in dict.fromkeys([lookup_term, raw]):
+                    direct = (root / candidate_str).resolve()
+                    try:
+                        self.guard.validate_path_allowed(direct)
+                        if direct.exists():
+                            target = direct
+                            break
+                    except PermissionErrorBlocked:
+                        continue
+                if target is not None:
+                    break
+
+        # Also search allowed roots by folder/file name (e.g. "open Gaming folder" -> Desktop/Gaming)
+        if target is None:
+            term_l = lookup_term.lower()
+            dir_exact: list[Path] = []
+            dir_partial: list[Path] = []
+            file_exact: list[Path] = []
+            file_partial: list[Path] = []
+            scanned = 0
+            for root in self.guard.get_allowed_roots():
+                if not root.exists():
+                    continue
+                if root.name.lower() == term_l:
+                    dir_exact.append(root)
+                for item in root.rglob("*"):
+                    if scanned >= 6000:
+                        break
+                    scanned += 1
+                    if self.guard.is_sensitive_or_system_path(item):
+                        continue
+                    iname = item.name.lower()
+                    istemp = item.stem.lower()
+                    if item.is_dir():
+                        if iname == term_l:
+                            dir_exact.append(item)
+                        elif term_l in iname:
+                            dir_partial.append(item)
+                    elif not prefer_dir:
+                        if iname == term_l or istemp == term_l:
+                            file_exact.append(item)
+                        elif term_l in iname:
+                            file_partial.append(item)
+
+            ordered = dir_exact + dir_partial + ([] if prefer_dir else file_exact + file_partial)
+            for cand in ordered:
+                try:
+                    self.guard.validate_path_allowed(cand)
+                    target = cand
+                    break
+                except PermissionErrorBlocked:
+                    continue
+
+        if target is None or not target.exists():
+            return {"ok": False, "error": f"Could not find folder or file '{raw}' inside your allowed directories."}
+
+        try:
+            open_fn = launcher or os.startfile
+            open_fn(str(target))
+            kind = "folder" if target.is_dir() else "file"
+            self.guard.audit("open_path", str(target), "success", kind)
+            return {"ok": True, "path": str(target), "name": target.name, "kind": kind}
+        except Exception as exc:
+            self.guard.audit("open_path", str(target), "error", str(exc))
+            return {"ok": False, "error": f"Failed to open '{target}': {exc}"}
 
     def list_directory(self, directory: str, sort_by: str = "name", limit: int = 120) -> dict[str, Any]:
         try:

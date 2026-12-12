@@ -32,6 +32,15 @@ TOOL_QUIPS = {
         "Throwing {url} onto your browser. Try not to pick up seven new distractions on the way.",
         "Loaded {url}. Try keeping the tab count under a felony this time.",
     ],
+    "open_folder": [
+        "Popped open `{name}` in Explorer. Try not to get lost in that digital clutter.",
+        "Opened `{name}`. Honestly, half my job is just opening doors for you.",
+        "`{name}` is open right in front of you. You're welcome, boss.",
+    ],
+    "open_file": [
+        "Cracked open `{name}` for you. Let's hope it's cooler than a spreadsheet.",
+        "Opened `{name}`. Look at me doing all the heavy lifting again.",
+    ],
     "volume": [
         "Audio {detail}. My ears thank you.",
         "Boom—audio {detail}. Glad I'm the one running the mixing board around here.",

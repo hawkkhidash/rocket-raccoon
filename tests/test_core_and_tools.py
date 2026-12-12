@@ -325,6 +325,30 @@ class RocketCoreAndToolsTest(unittest.TestCase):
         quip = self.personality.format_tool_quip("open_app", app="Chrome")
         self.assertIn("Chrome", quip)
 
+    def test_open_folder_and_file_in_explorer(self) -> None:
+        from unittest.mock import patch
+
+        gaming_dir = self.allowed_dir / "Gaming"
+        gaming_dir.mkdir()
+        pdf_file = self.allowed_dir / "report.pdf"
+        pdf_file.write_text("dummy", encoding="utf-8")
+
+        launched: list[str] = []
+        with patch("os.startfile", side_effect=lambda p: launched.append(p)):
+            # Nested folder by name ("open Gaming folder")
+            r1 = self.ai.process_message("open Gaming folder")
+            self.assertIn("open_path", r1.used_tools)
+            self.assertEqual(Path(launched[-1]), gaming_dir.resolve())
+
+            # Document file by name (must open file, not treat .pdf as website)
+            r2 = self.ai.process_message("open report.pdf")
+            self.assertIn("open_path", r2.used_tools)
+            self.assertEqual(Path(launched[-1]), pdf_file.resolve())
+
+            # System directory must still be blocked
+            blocked = self.tools.files.open_path(r"C:\Windows")
+            self.assertFalse(blocked["ok"])
+
 
 if __name__ == "__main__":
     unittest.main()
