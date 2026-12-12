@@ -207,6 +207,12 @@ class SettingsView(QWidget):
         self.vision_model_edit.setPlaceholderText("Optional vision model override (defaults to provider vision model)")
         form.addRow("Vision Model:", self.vision_model_edit)
 
+        self.vision_quality_combo = QComboBox()
+        self.vision_quality_combo.addItem("Low (Lowest CPU / Bandwidth)", "low")
+        self.vision_quality_combo.addItem("Balanced (Default — Adaptive Vision)", "balanced")
+        self.vision_quality_combo.addItem("High (Sharper Detail & Faster Refresh)", "high")
+        form.addRow("Rocket Vision Quality:", self.vision_quality_combo)
+
         self.sarcasm_combo = QComboBox()
         self.sarcasm_combo.addItems(["spicy"])
         self.sarcasm_combo.setCurrentText("spicy")
@@ -482,12 +488,18 @@ class SettingsView(QWidget):
         self.chk_confirm_overwrite = QCheckBox("Confirm before overwriting existing files")
         self.chk_confirm_screenshot = QCheckBox("Confirm before AI-triggered screenshots")
         self.chk_confirm_close = QCheckBox("Confirm before closing running applications")
+        self.chk_vision_permission = QCheckBox("Ask permission before starting live Rocket Vision screen sharing")
+        self.chk_vision_redact = QCheckBox("Mask password fields and sensitive windows before sending frames to AI")
+        self.chk_vision_confirm_sensitive = QCheckBox("Always confirm before submitting passwords, purchases, or messages")
         for c in (
             self.chk_confirm_destructive,
             self.chk_confirm_bulk,
             self.chk_confirm_overwrite,
             self.chk_confirm_screenshot,
             self.chk_confirm_close,
+            self.chk_vision_permission,
+            self.chk_vision_redact,
+            self.chk_vision_confirm_sensitive,
         ):
             p_lay.addWidget(c)
         lay.addWidget(perm_box)
@@ -632,6 +644,8 @@ class SettingsView(QWidget):
         self.model_combo.addItems(preset["models"])
         self.model_combo.setCurrentText(s.model)
         self.vision_model_edit.setText(s.vision_model)
+        vq_idx = self.vision_quality_combo.findData(getattr(s, "vision_quality", "balanced"))
+        self.vision_quality_combo.setCurrentIndex(vq_idx if vq_idx >= 0 else 1)
         self.api_key_edit.setText(self.config.get_api_key())
         self.sarcasm_combo.setCurrentText(s.sarcasm_level)
 
@@ -661,6 +675,9 @@ class SettingsView(QWidget):
         self.chk_confirm_overwrite.setChecked(s.confirm_overwrite)
         self.chk_confirm_screenshot.setChecked(s.confirm_screenshot)
         self.chk_confirm_close.setChecked(s.confirm_app_close)
+        self.chk_vision_permission.setChecked(getattr(s, "vision_require_permission", True))
+        self.chk_vision_redact.setChecked(getattr(s, "vision_privacy_redaction", True))
+        self.chk_vision_confirm_sensitive.setChecked(getattr(s, "vision_confirm_sensitive_actions", True))
 
         self.dirs_list.clear()
         for d in s.allowed_directories:
@@ -678,6 +695,7 @@ class SettingsView(QWidget):
             "default_model", "gpt-4o-mini"
         )
         s.vision_model = self.vision_model_edit.text().strip()
+        s.vision_quality = str(self.vision_quality_combo.currentData() or "balanced")
         s.sarcasm_level = "spicy"
         self.config.set_api_key(key, provider=prov)
 
@@ -715,6 +733,9 @@ class SettingsView(QWidget):
         s.confirm_overwrite = self.chk_confirm_overwrite.isChecked()
         s.confirm_screenshot = self.chk_confirm_screenshot.isChecked()
         s.confirm_app_close = self.chk_confirm_close.isChecked()
+        s.vision_require_permission = self.chk_vision_permission.isChecked()
+        s.vision_privacy_redaction = self.chk_vision_redact.isChecked()
+        s.vision_confirm_sensitive_actions = self.chk_vision_confirm_sensitive.isChecked()
 
         dirs = [self.dirs_list.item(i).text() for i in range(self.dirs_list.count())]
         if dirs:

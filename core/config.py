@@ -296,6 +296,14 @@ class AppSettings:
     start_with_windows: bool = False
     minimize_to_tray: bool = False
 
+    # Rocket Vision (Live Screen Awareness & Control)
+    vision_quality: str = "balanced"  # low | balanced | high
+    vision_require_permission: bool = True
+    vision_save_screenshots: bool = False
+    vision_privacy_redaction: bool = True
+    vision_confirm_sensitive_actions: bool = True
+    vision_live_ai_summary: bool = True
+
     # Permissions & Files
     allowed_directories: list[str] = field(default_factory=default_user_directories)
     confirm_destructive: bool = True

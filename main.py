@@ -13,6 +13,7 @@ from core.config import ConfigManager
 from core.conversation import ConversationManager
 from core.memory import MemoryStore
 from core.personality import PersonalityEngine
+from core.vision_service import RocketVisionService
 from tools.registry import ToolRegistry
 from ui.main_window import RocketMainWindow
 from voice.speech_to_text import SpeechToTextEngine
@@ -41,7 +42,8 @@ def main() -> int:
     conversation = ConversationManager(memory, max_history=config.settings.max_history_messages)
     personality = PersonalityEngine(sarcasm_level=config.settings.sarcasm_level)
     tools = ToolRegistry(config, memory)
-    ai_engine = AIEngine(config, memory, conversation, personality, tools)
+    vision_service = RocketVisionService(config, tools)
+    ai_engine = AIEngine(config, memory, conversation, personality, tools, vision_service=vision_service)
 
     tts = TextToSpeechEngine()
     tts.configure(
@@ -62,6 +64,7 @@ def main() -> int:
         tts=tts,
         stt=stt,
         wake_listener=wake_listener,
+        vision_service=vision_service,
     )
     window.show()
     return app.exec()

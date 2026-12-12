@@ -24,6 +24,7 @@ from core.config import ConfigManager
 from core.conversation import ConversationManager
 from core.memory import MemoryStore
 from core.personality import PersonalityEngine
+from core.vision_service import RocketVisionService, VISION_ACTIVE, VISION_PAUSED
 from tools.registry import ToolRegistry
 from ui.automation_view import AutomationToolsView
 from ui.chat_history_view import ChatHistoryView
@@ -40,6 +41,7 @@ from ui.hud_widgets import (
 from ui.pc_info_view import PCInfoView
 from ui.settings_window import SettingsView
 from ui.styles import build_stylesheet, get_palette
+from ui.vision_dialog import VisionPermissionDialog
 from voice.microphone import get_default_input_device
 from voice.speech_to_text import MIC_OFF_PHRASES, SpeechToTextEngine, is_stop_command
 from voice.text_to_speech import TextToSpeechEngine
@@ -61,6 +63,14 @@ class _VoiceBridge(QObject):
     speaking_changed = Signal(bool)
     wake_detected = Signal()
     wake_status = Signal(str)
+
+
+class _VisionBridge(QObject):
+    """Marshals background Rocket Vision capture callbacks onto the Qt GUI thread."""
+
+    state_changed = Signal(str, str)
+    frame_updated = Signal(object)
+    screen_event = Signal(str)
 
 
 class _AIWorker(QThread):
@@ -357,6 +367,7 @@ class RocketMainWindow(QMainWindow):
         tts: TextToSpeechEngine,
         stt: SpeechToTextEngine,
         wake_listener: WakeWordListener,
+        vision_service: RocketVisionService | None = None,
     ) -> None:
         super().__init__()
         self.config = config
@@ -368,6 +379,9 @@ class RocketMainWindow(QMainWindow):
         self.tts = tts
         self.stt = stt
         self.wake_listener = wake_listener
+        self.vision_service = vision_service or RocketVisionService(config, tools)
+        if getattr(self.ai_engine, "vision_service", None) is None:
+            self.ai_engine.set_vision_service(self.vision_service)
 
         self._drag_pos: QPoint | None = None
         self._worker: _AIWorker | None = None
@@ -388,11 +402,13 @@ class RocketMainWindow(QMainWindow):
         self.confirm_bridge = ConfirmationBridge(self)
         self.tools.guard.set_confirm_callback(self.confirm_bridge.ask_user)
 
-        # Voice bridge
+        # Voice & Vision bridges
         self.voice_bridge = _VoiceBridge(self)
+        self.vision_bridge = _VisionBridge(self)
 
         self._build_ui()
         self._wire_voice_signals()
+        self._wire_vision_signals()
         self.apply_theme(self.config.settings.theme)
         self.apply_visual_quality(getattr(self.config.settings, "visual_quality", "balanced"))
         self._load_initial_conversation()
@@ -465,6 +481,19 @@ class RocketMainWindow(QMainWindow):
 
         self.online_badge = HexOnlineBadge("● OFFLINE")
 
+        # Permanent header LIVE indicator when Rocket Vision is sharing/paused (visible on every page)
+        self.header_vision_pill = QPushButton("● LIVE VISION  ✕")
+        self.header_vision_pill.setToolTip("Rocket Vision is sharing your screen — Click to stop immediately")
+        self.header_vision_pill.setFixedHeight(26)
+        self.header_vision_pill.setStyleSheet(
+            "QPushButton { background-color: rgba(255, 28, 52, 0.24); color: #FF8A9A; "
+            "border: 1.5px solid #FF2A4B; border-radius: 13px; padding: 2px 12px; "
+            "font-size: 10.5px; font-weight: 800; letter-spacing: 0.8px; }"
+            "QPushButton:hover { background-color: #FF243C; color: #FFFFFF; }"
+        )
+        self.header_vision_pill.setVisible(False)
+        self.header_vision_pill.clicked.connect(self._stop_rocket_vision)
+
         # Chamfered top-right window control HUD group
         win_box = GoatWindowControlsFrame()
         win_box.setFixedSize(124, 34)
@@ -504,6 +533,7 @@ class RocketMainWindow(QMainWindow):
         h_lay.addLayout(brand_col)
         h_lay.addStretch(1)
         h_lay.addWidget(self.online_badge)
+        h_lay.addWidget(self.header_vision_pill)
         h_lay.addStretch(1)
         h_lay.addWidget(win_box)
         outer.addWidget(self.header_bar)
@@ -588,6 +618,10 @@ class RocketMainWindow(QMainWindow):
         self._esc_shortcut = QShortcut(QKeySequence(Qt.Key_Escape), self)
         self._esc_shortcut.activated.connect(self._interrupt_rocket)
         self.home_view.screen_look_requested.connect(self._trigger_screen_look)
+        self.home_view.vision_toggled.connect(self._toggle_rocket_vision)
+        self.home_view.vision_pause_toggled.connect(self._toggle_vision_pause)
+        self.home_view.vision_stop_requested.connect(self._stop_rocket_vision)
+        self.home_view.vision_quality_changed.connect(self._on_vision_quality_changed)
         self.home_view.open_apps_requested.connect(lambda: self._switch_page(3))
         self.home_view.open_files_requested.connect(lambda: self._switch_page(2))
         self.home_view.game_mode_requested.connect(self._trigger_game_mode)
@@ -853,6 +887,119 @@ class RocketMainWindow(QMainWindow):
             else:
                 self.home_view.set_status("Idle")
 
+        # Handle voice-triggered Rocket Vision start/stop/pause/resume
+        v_act = getattr(resp, "vision_action", "")
+        if v_act == "start":
+            QTimer.singleShot(80, self._start_vision_with_permission)
+
+    # --- Rocket Vision Live Screen Sharing ---------------------------------------
+
+    def _wire_vision_signals(self) -> None:
+        self.vision_service.set_callbacks(
+            on_state_changed=lambda st, det: self.vision_bridge.state_changed.emit(st, det),
+            on_frame_updated=lambda info: self.vision_bridge.frame_updated.emit(info),
+            on_screen_event=lambda ev: self.vision_bridge.screen_event.emit(ev),
+        )
+        self.vision_bridge.state_changed.connect(self._on_vision_state_changed)
+        self.vision_bridge.frame_updated.connect(self._on_vision_frame_updated)
+        self.vision_bridge.screen_event.connect(self._on_vision_screen_event)
+
+    @Slot()
+    def _toggle_rocket_vision(self) -> None:
+        if self.vision_service.is_running:
+            self._stop_rocket_vision()
+        else:
+            self._start_vision_with_permission()
+
+    def _start_vision_with_permission(self) -> None:
+        if self.vision_service.is_running:
+            return
+        require_perm = getattr(self.config.settings, "vision_require_permission", True)
+        quality = self.vision_service.get_quality()
+        if require_perm:
+            dlg = VisionPermissionDialog(
+                capture=self.tools.screen_capture,
+                window_controller=self.tools.windows,
+                current_quality=quality,
+                parent=self,
+            )
+            if dlg.exec() != VisionPermissionDialog.Accepted:
+                self.vision_service.stop()
+                return
+            source_id = dlg.selected_source_id
+            source_label = dlg.selected_source_label
+            self.vision_service.set_quality(dlg.selected_quality)
+            granted = True
+        else:
+            source_id = "monitor:1"
+            source_label = "Primary Screen"
+            granted = True
+
+        self.vision_service.start(
+            source_id=source_id,
+            source_label=source_label,
+            permission_granted=granted,
+        )
+
+    @Slot()
+    def _stop_rocket_vision(self) -> None:
+        self.vision_service.stop()
+
+    @Slot()
+    def _toggle_vision_pause(self) -> None:
+        if self.vision_service.state == VISION_ACTIVE:
+            self.vision_service.pause()
+        elif self.vision_service.state == VISION_PAUSED:
+            self.vision_service.resume()
+
+    @Slot(str)
+    def _on_vision_quality_changed(self, quality: str) -> None:
+        self.vision_service.set_quality(quality)
+
+    @Slot(str, str)
+    def _on_vision_state_changed(self, state: str, detail: str) -> None:
+        q = self.vision_service.get_quality()
+        self.home_view.set_vision_state(state, detail, quality=q)
+        if state == VISION_ACTIVE:
+            self.header_vision_pill.setText("● LIVE VISION  ✕")
+            self.header_vision_pill.setStyleSheet(
+                "QPushButton { background-color: rgba(255, 28, 52, 0.24); color: #FF8A9A; "
+                "border: 1.5px solid #FF2A4B; border-radius: 13px; padding: 2px 12px; "
+                "font-size: 10.5px; font-weight: 800; letter-spacing: 0.8px; }"
+                "QPushButton:hover { background-color: #FF243C; color: #FFFFFF; }"
+            )
+            self.header_vision_pill.setVisible(True)
+        elif state == VISION_PAUSED:
+            self.header_vision_pill.setText("❚❚ VISION PAUSED  ✕")
+            self.header_vision_pill.setStyleSheet(
+                "QPushButton { background-color: rgba(255, 176, 32, 0.16); color: #FFD07A; "
+                "border: 1.5px solid #FFB020; border-radius: 13px; padding: 2px 12px; "
+                "font-size: 10.5px; font-weight: 800; letter-spacing: 0.8px; }"
+                "QPushButton:hover { background-color: #FF243C; color: #FFFFFF; }"
+            )
+            self.header_vision_pill.setVisible(True)
+        elif state == "ACTIVATING":
+            self.header_vision_pill.setText("◌ VISION SCANNING...")
+            self.header_vision_pill.setVisible(True)
+        else:
+            self.header_vision_pill.setVisible(False)
+
+    @Slot(object)
+    def _on_vision_frame_updated(self, info: object) -> None:
+        if not isinstance(info, dict):
+            return
+        src = str(info.get("source_label") or "")
+        win = str(info.get("active_title") or info.get("active_app") or "")
+        chg = str(info.get("change_type") or "")
+        priv = " • 🔒 Masked" if info.get("is_sensitive") else ""
+        label = f"{src}" + (f" • {win[:28]}" if win else "") + (f" ({chg})" if chg not in ("", "steady", "initial") else "") + priv
+        self.home_view.set_vision_activity(label)
+
+    @Slot(str)
+    def _on_vision_screen_event(self, summary: str) -> None:
+        if summary:
+            self.home_view.set_vision_activity(summary)
+
     # --- Voice & Wake-Word Integration -------------------------------------------
 
     def _wire_voice_signals(self) -> None:
@@ -999,6 +1146,8 @@ class RocketMainWindow(QMainWindow):
     # --- Clean Shutdown ----------------------------------------------------------
 
     def closeEvent(self, event) -> None:  # noqa: N802
+        self.vision_service.stop()
+        self.tools.screen_inspector.close()
         self.home_view.cleanup()
         self.wake_listener.stop()
         self.stt.stop_listening()

@@ -9,8 +9,11 @@ from core.config import ConfigManager
 from core.memory import MemoryStore
 from tools.app_control import AppController
 from tools.browser_control import BrowserController
+from tools.desktop_control import DesktopAutomationController
 from tools.file_manager import FileManager
 from tools.permissions import PermissionGuard
+from tools.screen_capture import ScreenCaptureManager
+from tools.screen_inspector import ScreenInspector
 from tools.screenshot import ScreenshotTool
 from tools.system_control import SystemController
 from tools.web_search import WebSearchTool
@@ -18,7 +21,7 @@ from tools.window_control import WindowController
 
 
 class ToolRegistry:
-    """Central hub exposing all Rocket Raccoon Windows, File, App, and Web tools."""
+    """Central hub exposing all Rocket Raccoon Windows, File, App, Vision, and Web tools."""
 
     def __init__(self, config: ConfigManager, memory: MemoryStore) -> None:
         self.config = config
@@ -31,6 +34,15 @@ class ToolRegistry:
         self.files = FileManager(self.guard)
         self.screenshot = ScreenshotTool(self.guard, config.screenshots_dir)
         self.web = WebSearchTool(self.guard)
+        self.screen_capture = ScreenCaptureManager()
+        self.screen_inspector = ScreenInspector(self.windows, self.browser.cdp)
+        self.desktop = DesktopAutomationController(
+            self.guard,
+            self.windows,
+            self.browser,
+            self.screen_capture,
+            self.screen_inspector,
+        )
 
     def get_openai_tools(self) -> list[dict[str, Any]]:
         """Return OpenAI-compatible function tool definitions."""
@@ -572,6 +584,134 @@ class ToolRegistry:
                     },
                 },
             },
+            {
+                "type": "function",
+                "function": {
+                    "name": "desktop_click_element",
+                    "description": (
+                        "Click or toggle a visible desktop UI button, menu item, switch, checkbox, or link by its visible name/label. "
+                        "Prioritizes Browser DOM and Windows UI Automation before coordinate click and verifies the screen changed."
+                    ),
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "query": {"type": "string", "description": "Visible label/name of the button, link, switch, or menu item."},
+                            "control_type": {"type": "string", "description": "Optional control type hint: Button, CheckBox, MenuItem, TabItem, Hyperlink, Edit."},
+                            "button": {"type": "string", "enum": ["left", "right", "middle"]},
+                            "clicks": {"type": "integer", "description": "1 for single click, 2 for double click."},
+                            "desired_state": {"type": "string", "enum": ["", "on", "off"], "description": "For toggles/switches (e.g. Dark Mode), set 'on' or 'off'."},
+                        },
+                        "required": ["query"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "desktop_click",
+                    "description": "Move mouse to specific coordinates and click (left/right/double) with pre/post screen verification.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "x": {"type": "number"},
+                            "y": {"type": "number"},
+                            "button": {"type": "string", "enum": ["left", "right", "middle"]},
+                            "clicks": {"type": "integer"},
+                            "coord_space": {"type": "string", "enum": ["screen", "frame"], "description": "'screen' for UIA/OS screen coordinates, 'frame' for pixels in the shared image."},
+                            "target_hint": {"type": "string", "description": "Short description of what is at (x, y)."},
+                        },
+                        "required": ["x", "y"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "desktop_move_mouse",
+                    "description": "Move the mouse cursor to (x, y).",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "x": {"type": "number"},
+                            "y": {"type": "number"},
+                            "coord_space": {"type": "string", "enum": ["screen", "frame"]},
+                        },
+                        "required": ["x", "y"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "desktop_type",
+                    "description": "Type text into the currently focused desktop or browser input field.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "text": {"type": "string"},
+                            "press_enter": {"type": "boolean"},
+                            "clear_first": {"type": "boolean"},
+                        },
+                        "required": ["text"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "desktop_press_keys",
+                    "description": "Press a key or keyboard shortcut (e.g. ['ctrl', 'a'], ['alt', 'tab'], ['enter'], ['esc']).",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "keys": {"type": "array", "items": {"type": "string"}},
+                        },
+                        "required": ["keys"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "desktop_scroll",
+                    "description": "Scroll inside any active desktop window (Explorer, Settings, games, or browser).",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "direction": {"type": "string", "enum": ["down", "up", "left", "right"]},
+                            "amount": {"type": "integer", "description": "Scroll wheel notches (1-12)."},
+                            "x": {"type": "number"},
+                            "y": {"type": "number"},
+                        },
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "desktop_drag_drop",
+                    "description": "Drag from (start_x, start_y) to (end_x, end_y) and drop.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "start_x": {"type": "number"},
+                            "start_y": {"type": "number"},
+                            "end_x": {"type": "number"},
+                            "end_y": {"type": "number"},
+                            "coord_space": {"type": "string", "enum": ["screen", "frame"]},
+                        },
+                        "required": ["start_x", "start_y", "end_x", "end_y"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "inspect_screen_now",
+                    "description": "Refresh and inspect the current live screen context (active window, UI elements with coordinates, OCR text, browser DOM) when Rocket Vision is active.",
+                    "parameters": {"type": "object", "properties": {}},
+                },
+            },
         ]
 
     def execute_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -740,6 +880,64 @@ class ToolRegistry:
                 mem_id = self.memory.upsert_memory(key=key, value=val, category=cat)
                 self.guard.audit("save_memory", f"{cat}:{key}", "success")
                 return {"ok": True, "memory_id": mem_id, "key": key, "value": val}
+            if name == "desktop_click_element":
+                return self.desktop.click_element(
+                    query=str(args.get("query", "")),
+                    control_type=str(args.get("control_type", "")),
+                    button=str(args.get("button", "left")),
+                    clicks=int(args.get("clicks", 1)),
+                    desired_state=str(args.get("desired_state", "")),
+                )
+            if name == "desktop_click":
+                return self.desktop.click_at(
+                    x=float(args.get("x", 0)),
+                    y=float(args.get("y", 0)),
+                    button=str(args.get("button", "left")),
+                    clicks=int(args.get("clicks", 1)),
+                    coord_space=str(args.get("coord_space", "screen")),
+                    target_hint=str(args.get("target_hint", "")),
+                )
+            if name == "desktop_move_mouse":
+                return self.desktop.move_mouse(
+                    x=float(args.get("x", 0)),
+                    y=float(args.get("y", 0)),
+                    coord_space=str(args.get("coord_space", "screen")),
+                )
+            if name == "desktop_type":
+                return self.desktop.type_text(
+                    text=str(args.get("text", "")),
+                    press_enter=bool(args.get("press_enter", False)),
+                    clear_first=bool(args.get("clear_first", False)),
+                )
+            if name == "desktop_press_keys":
+                raw_keys = args.get("keys") or []
+                return self.desktop.press_keys([str(k) for k in raw_keys])
+            if name == "desktop_scroll":
+                x_val = args.get("x")
+                y_val = args.get("y")
+                return self.desktop.scroll_screen(
+                    direction=str(args.get("direction", "down")),
+                    amount=int(args.get("amount", 4)),
+                    x=float(x_val) if x_val is not None else None,
+                    y=float(y_val) if y_val is not None else None,
+                )
+            if name == "desktop_drag_drop":
+                return self.desktop.drag_and_drop(
+                    start_x=float(args.get("start_x", 0)),
+                    start_y=float(args.get("start_y", 0)),
+                    end_x=float(args.get("end_x", 0)),
+                    end_y=float(args.get("end_y", 0)),
+                    coord_space=str(args.get("coord_space", "screen")),
+                )
+            if name == "inspect_screen_now":
+                frame = self.desktop._latest_frame_provider() if self.desktop._latest_frame_provider else None
+                if frame is None:
+                    frame = self.screen_capture.grab_frame("monitor:1", quality="balanced", window_controller=self.windows)
+                    snap = self.screen_inspector.build_snapshot(frame, run_ocr=True, redact=True)
+                    frame.image.close()
+                else:
+                    snap = self.screen_inspector.build_snapshot(frame, run_ocr=True, redact=True)
+                return {"ok": True, "screen_context": snap.format_for_llm()}
             return {"ok": False, "error": f"Unknown tool '{name}'."}
         except Exception as exc:
             self.guard.audit("tool_error", name, "error", str(exc))

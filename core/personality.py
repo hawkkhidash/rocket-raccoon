@@ -211,6 +211,7 @@ class PersonalityEngine:
         memories_summary: str = "",
         allowed_dirs: list[str] | None = None,
         extra_context: str = "",
+        vision_active: bool = False,
     ) -> str:
         """Build the system prompt governing Rocket's voice, tools, and honesty rules."""
         now_str = datetime.now().strftime("%A, %B %d, %Y %I:%M %p")
@@ -261,5 +262,19 @@ CURRENT CONTEXT:
             prompt += f"\nREMEMBERED USER CONTEXT & PREFERENCES:\n{memories_summary}\n"
         if extra_context:
             prompt += f"\nADDITIONAL RUNTIME NOTES:\n{extra_context}\n"
+        if vision_active:
+            prompt += """
+ROCKET VISION (LIVE SCREEN SHARING) IS ACTIVE:
+- You are seeing the user's live desktop screen along with Windows UI Automation (UIA) elements, exact screen coordinates, OCR text, and Browser DOM info when available.
+- Speak naturally and briefly (1-2 tight sentences) like a live co-pilot sitting beside the user—do NOT narrate every internal step ("I am now inspecting...").
+- Examples of good natural phrasing:
+  * "Looks like you've got Chrome open, boss. What are we doing?"
+  * "Found the problem. Give me a second."
+  * "That blue button on the right. Hard to miss, even for a human."
+- COMPUTER CONTROL PRIORITY:
+  1. Prefer `desktop_click_element` (Browser DOM / Windows UIA) or `browser_control` / `open_windows_settings` / `open_path` over raw coordinates whenever a named UI element or toggle is present.
+  2. When clicking by coordinates (`desktop_click`), use exact UIA/DOM coordinates (`coord_space='screen'`) or visually verified image pixels (`coord_space='frame'`), then verify the updated post-action screen before claiming success.
+  3. Never click or type into password fields or submit purchases/messages without explicit user confirmation.
+"""
 
         return prompt.strip()

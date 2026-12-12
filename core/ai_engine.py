@@ -17,6 +17,7 @@ from core.conversation import ConversationManager
 from core.memory import MemoryStore
 from core.personality import PersonalityEngine
 from core.reasoning import ReasoningEngine
+from core.vision_service import parse_vision_voice_command
 from tools.registry import ToolRegistry
 from voice.speech_to_text import clean_transcript_artifacts
 
@@ -31,10 +32,11 @@ class AIResponse:
     error: str = ""
     screenshot_path: str = ""
     cancelled: bool = False
+    vision_action: str = ""  # "", "start", "stop", "pause", "resume"
 
 
 class AIEngine:
-    """Coordinates LLM inference, function calling, screen vision, and offline fallback."""
+    """Coordinates LLM inference, function calling, live screen vision, and offline fallback."""
 
     def __init__(
         self,
@@ -43,12 +45,14 @@ class AIEngine:
         conversation: ConversationManager,
         personality: PersonalityEngine,
         tools: ToolRegistry,
+        vision_service: Any = None,
     ) -> None:
         self.config = config
         self.memory = memory
         self.conversation = conversation
         self.personality = personality
         self.tools = tools
+        self.vision_service = vision_service
         self.reasoning = ReasoningEngine(self.memory, self.tools)
         self.last_connection_ok: bool = config.has_api_credentials()
         self.last_status_message: str = (
@@ -58,6 +62,9 @@ class AIEngine:
         self._client_instance: OpenAI | None = None
         self._supports_reasoning_hint: dict[str, bool] = {}
         self._conv_lock = threading.RLock()
+
+    def set_vision_service(self, vision_service: Any) -> None:
+        self.vision_service = vision_service
 
     def _resolve_vision_model(self) -> str | None:
         """Return the vision model: explicit override, else a vision-capable model from the provider preset."""
@@ -328,6 +335,15 @@ class AIEngine:
 
         has_creds = self.config.has_api_credentials()
 
+        # 0. Rocket Vision live lifecycle voice/text commands
+        vision_cmd = parse_vision_voice_command(effective_text)
+        if vision_cmd is not None:
+            resp = self._handle_vision_lifecycle_command(vision_cmd, online=has_creds)
+            if not (cancel_event and cancel_event.is_set()):
+                with self._conv_lock:
+                    self.conversation.append_assistant_message(resp.text)
+            return resp
+
         # 2. Check adaptive corrections ("no, I meant ..."), clarification replies, & contextual references
         ctx_hit = self.reasoning.check_context_and_feedback(
             effective_text,
@@ -574,6 +590,88 @@ class AIEngine:
 
         return None
 
+    def _handle_vision_lifecycle_command(self, cmd: str, online: bool) -> AIResponse:
+        vs = self.vision_service
+        if cmd == "start":
+            if vs is not None and vs.is_active:
+                return AIResponse(
+                    text="My eyes are already on your screen, boss. What are we looking at?",
+                    used_tools=["rocket_vision"],
+                    online=online,
+                )
+            if vs is not None and vs.state == "PAUSED":
+                vs.resume()
+                return AIResponse(
+                    text="Screen vision back live, boss.",
+                    used_tools=["rocket_vision"],
+                    online=online,
+                    vision_action="resume",
+                )
+            return AIResponse(
+                text="Requesting screen-sharing permission so I can see what's on your display.",
+                used_tools=["rocket_vision"],
+                online=online,
+                vision_action="start",
+            )
+        if cmd == "stop":
+            if vs is not None and vs.is_running:
+                vs.stop()
+                return AIResponse(
+                    text="Screen vision stopped. Blindfold's back on.",
+                    used_tools=["rocket_vision"],
+                    online=online,
+                    vision_action="stop",
+                )
+            return AIResponse(
+                text="Screen vision isn't running right now.",
+                used_tools=["rocket_vision"],
+                online=online,
+            )
+        if cmd == "pause":
+            if vs is not None and vs.is_active:
+                vs.pause()
+                return AIResponse(
+                    text="Screen vision paused. Say the word when you want me watching again.",
+                    used_tools=["rocket_vision"],
+                    online=online,
+                    vision_action="pause",
+                )
+            return AIResponse(
+                text="Screen vision isn't active right now.",
+                used_tools=["rocket_vision"],
+                online=online,
+            )
+        if cmd == "resume":
+            if vs is not None and vs.state == "PAUSED":
+                vs.resume()
+                return AIResponse(
+                    text="Screen vision resumed. Back on the feed.",
+                    used_tools=["rocket_vision"],
+                    online=online,
+                    vision_action="resume",
+                )
+            if vs is not None and not vs.is_running:
+                return AIResponse(
+                    text="Requesting screen-sharing permission to start Rocket Vision.",
+                    used_tools=["rocket_vision"],
+                    online=online,
+                    vision_action="start",
+                )
+            return AIResponse(
+                text="Screen vision is already live.",
+                used_tools=["rocket_vision"],
+                online=online,
+            )
+        return AIResponse(text="Done.", online=online)
+
+    def _is_browser_foreground(self) -> bool:
+        try:
+            info = self.tools.screen_inspector.get_active_window_info()
+            proc = (info.get("process") or "").lower()
+            return proc in ("chrome.exe", "msedge.exe", "brave.exe", "firefox.exe", "opera.exe", "vivaldi.exe")
+        except Exception:
+            return False
+
     def _run_llm_loop(
         self,
         user_text: str,
@@ -592,35 +690,78 @@ class AIEngine:
             ctx_parts.append(f"Active tab: {c.active_tab_title}")
         if c.previous_search_query:
             ctx_parts.append(f"Previous search query: {c.previous_search_query}")
+
+        vision_active = bool(self.vision_service and self.vision_service.is_active)
         system_prompt = self.personality.build_system_prompt(
             memories_summary=self.memory.format_memories_for_prompt(),
             allowed_dirs=self.config.settings.allowed_directories,
             extra_context="; ".join(ctx_parts),
+            vision_active=vision_active,
         )
 
         messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
         messages.extend(self._build_clean_llm_history(user_text))
 
+        active_model = self.config.settings.model
+        if vision_active and self.vision_service is not None:
+            if status_callback:
+                status_callback("Analyzing live screen...")
+            live_ctx = self.vision_service.get_live_visual_context(fresh=True, run_ocr=True)
+            if live_ctx.get("ok"):
+                v_model = self._resolve_vision_model()
+                if v_model:
+                    active_model = v_model
+                ctx_block = live_ctx.get("context_text", "")
+                data_uri = live_ctx.get("data_uri", "")
+                if messages and messages[-1]["role"] == "user":
+                    orig_txt = str(messages[-1]["content"])
+                    prompt_txt = f"{orig_txt}\n\n[LIVE SCREEN CONTEXT]\n{ctx_block}"
+                    if data_uri:
+                        messages[-1] = {
+                            "role": "user",
+                            "content": [
+                                {"type": "text", "text": prompt_txt},
+                                {"type": "image_url", "image_url": {"url": data_uri}},
+                            ],
+                        }
+                    else:
+                        messages[-1] = {"role": "user", "content": prompt_txt}
+
         tool_schemas = self.tools.get_openai_tools()
-        used_tools: list[str] = []
+        used_tools: list[str] = ["rocket_vision"] if vision_active else []
         screenshot_to_analyze: str = ""
-        hint_key = f"{self.config.settings.api_provider}:{self.config.settings.model}"
+        hint_key = f"{self.config.settings.api_provider}:{active_model}"
         extra_kwargs: dict[str, Any] = {}
         if self._supports_reasoning_hint.get(hint_key, True) and self.config.settings.api_provider in ("gemini", "openai"):
             extra_kwargs["reasoning_effort"] = "minimal"
 
-        for _round in range(6):
+        _SCREEN_VERIFY_TOOLS = {
+            "desktop_click",
+            "desktop_click_element",
+            "desktop_type",
+            "desktop_press_keys",
+            "desktop_scroll",
+            "desktop_drag_drop",
+            "open_app",
+            "open_windows_settings",
+            "open_path",
+            "switch_window",
+            "browser_control",
+        }
+        max_rounds = 9 if vision_active else 6
+
+        for _round in range(max_rounds):
             if cancel_event and cancel_event.is_set():
                 return AIResponse(text="", used_tools=used_tools, online=True, cancelled=True)
             completion = self._create_chat_completion(
                 client,
                 cancel_event=cancel_event,
-                model=self.config.settings.model,
+                model=active_model,
                 messages=messages,
                 tools=tool_schemas,
                 tool_choice="auto",
                 temperature=0.75,
-                max_tokens=450,
+                max_tokens=550 if vision_active else 450,
                 **extra_kwargs,
             )
             if cancel_event and cancel_event.is_set():
@@ -663,6 +804,7 @@ class AIEngine:
                 assistant_entry["extra_content"] = raw_msg["extra_content"]
             messages.append(assistant_entry)
 
+            ran_screen_action = False
             for tc in tool_calls:
                 if cancel_event and cancel_event.is_set():
                     return AIResponse(text="", used_tools=used_tools, online=True, cancelled=True)
@@ -673,7 +815,10 @@ class AIEngine:
                     result_dict = {"ok": False, "blocked": True, "error": blocked_reason}
                     result_json = json.dumps(result_dict, ensure_ascii=False)
                 else:
-                    used_tools.append(fn_name)
+                    if fn_name not in used_tools:
+                        used_tools.append(fn_name)
+                    if fn_name in _SCREEN_VERIFY_TOOLS:
+                        ran_screen_action = True
                     if status_callback:
                         status_callback(f"Executing: {fn_name}")
                     result_dict, result_json = self.tools.execute_tool_json(fn_name, tc.function.arguments)
@@ -687,6 +832,30 @@ class AIEngine:
                         "content": result_json,
                     }
                 )
+
+            # Live Vision verification step: capture updated screen after UI actions so Rocket sees & verifies result
+            if vision_active and ran_screen_action and self.vision_service is not None and not screenshot_to_analyze:
+                time.sleep(0.25)
+                if cancel_event and cancel_event.is_set():
+                    return AIResponse(text="", used_tools=used_tools, online=True, cancelled=True)
+                if status_callback:
+                    status_callback("Verifying updated screen...")
+                post_ctx = self.vision_service.get_live_visual_context(fresh=True, run_ocr=True)
+                if post_ctx.get("ok"):
+                    p_txt = f"[POST-ACTION SCREEN VERIFICATION]\n{post_ctx.get('context_text', '')}"
+                    p_uri = post_ctx.get("data_uri", "")
+                    if p_uri:
+                        messages.append(
+                            {
+                                "role": "user",
+                                "content": [
+                                    {"type": "text", "text": p_txt},
+                                    {"type": "image_url", "image_url": {"url": p_uri}},
+                                ],
+                            }
+                        )
+                    else:
+                        messages.append({"role": "user", "content": p_txt})
 
             # If capture_screenshot requested vision inspection, inject image into next turn
             if screenshot_to_analyze:
@@ -992,7 +1161,23 @@ class AIEngine:
             return AIResponse(text=res.get("error", "Could not switch tab."), used_tools=["browser_control"], online=online, error=res.get("error", ""))
 
         # 12. Scroll control ("scroll down", "scroll up slowly", "scroll halfway down", "scroll continuously until I say stop")
-        if re.match(r"^(?:scroll|keep\s+scrolling)\b", low_clean) or low_clean in ("back to top", "go to bottom"):
+        if (
+            re.match(r"^(?:scroll|keep\s+scrolling)\b", low_clean)
+            or low_clean in ("back to top", "go to bottom")
+        ) and not any(sep in low_clean for sep in (" and ", " then ", " tell ", " what ", " why ", " how ", " check ", " find ")):
+            # If Rocket Vision is active and active window is NOT a browser (e.g. Explorer, Settings, PDF, game), scroll the desktop window!
+            if self.vision_service and self.vision_service.is_active and not self._is_browser_foreground():
+                direction = "up" if "up" in low_clean or "top" in low_clean else ("left" if "left" in low_clean else ("right" if "right" in low_clean else "down"))
+                amount = 8 if ("bottom" in low_clean or "top" in low_clean) else (2 if any(k in low_clean for k in ("little", "bit", "slow")) else 5)
+                if status_callback:
+                    status_callback(f"Scrolling screen {direction}")
+                d_res = self.tools.desktop.scroll_screen(direction=direction, amount=amount)
+                if d_res.get("ok"):
+                    return AIResponse(
+                        text=self.personality.format_tool_quip("scroll_page", mode=direction),
+                        used_tools=["desktop_scroll"],
+                        online=online,
+                    )
             mode = "down"
             if "continuous" in low_clean or "until i say stop" in low_clean or low_clean.startswith("keep scrolling"):
                 mode = "continuous_up" if "up" in low_clean else "continuous_down"
@@ -1058,13 +1243,30 @@ class AIEngine:
 
         m_btn = re.match(r"^(?:click|press)\s+(?:the\s+)?(.+?)\s+button$", cleaned_link_phrase)
         if m_btn:
-            res = self.tools.browser.click_or_open_link(query=m_btn.group(1).strip(), kind="button", new_tab=in_new_tab)
+            tgt_btn = m_btn.group(1).strip()
+            if self.vision_service and self.vision_service.is_active and not self._is_browser_foreground():
+                d_res = self.tools.desktop.click_element(query=tgt_btn, control_type="Button")
+                if d_res.get("ok"):
+                    return AIResponse(
+                        text=f"Clicked `{d_res.get('element', tgt_btn)}`.",
+                        used_tools=["desktop_click_element"],
+                        online=online,
+                    )
+                if online:
+                    return None
+            res = self.tools.browser.click_or_open_link(query=tgt_btn, kind="button", new_tab=in_new_tab)
             if res.get("needs_clarification"):
                 self.reasoning.ctx.pending_clarification = {"kind": "click_link", "candidates": res.get("candidates", []), "raw": low_clean}
                 opts = ", ".join(f"`{c['title']}`" for c in res.get("candidates", []))
                 return AIResponse(text=f"Hold on. {res['error']} Candidates: {opts}", used_tools=["browser_control"], online=online)
             if res.get("ok"):
                 return AIResponse(text=self.personality.format_tool_quip("click_link", title=res.get("title", "button")), used_tools=["browser_control"], online=online)
+            if self.vision_service and self.vision_service.is_active:
+                d_res = self.tools.desktop.click_element(query=tgt_btn, control_type="Button")
+                if d_res.get("ok"):
+                    return AIResponse(text=f"Clicked `{d_res.get('element', tgt_btn)}`.", used_tools=["desktop_click_element"], online=online)
+                if online:
+                    return None
             return AIResponse(text=res.get("error", "Could not find that button."), used_tools=["browser_control"], online=online, error=res.get("error", ""))
 
         m_link_q = re.match(r"^(?:open|click)\s+(?:the\s+)?link\s+(?:about|for|to)\s+(.+)$", cleaned_link_phrase)
@@ -1625,7 +1827,42 @@ class AIEngine:
                 online=False,
             )
 
-        # 6. Screenshot
+        # 6. Live Vision Local Context (when Rocket Vision is active offline)
+        if self.vision_service and self.vision_service.is_active and any(
+            k in low_clean
+            for k in (
+                "screen",
+                "see",
+                "visible",
+                "what is on",
+                "what's on",
+                "error",
+                "button",
+                "folder",
+                "window",
+                "read",
+                "this",
+            )
+        ):
+            live_ctx = self.vision_service.get_live_visual_context(fresh=True, run_ocr=True)
+            if live_ctx.get("ok") and live_ctx.get("snapshot") is not None:
+                snap = live_ctx["snapshot"]
+                app_lbl = snap.active_title or snap.active_app or "Desktop"
+                ocr_snip = (snap.ocr_text or "").strip()[:360]
+                elems = [e.name for e in snap.elements[:8] if e.name]
+                parts = [f"I can see `{app_lbl}` ({snap.active_app or 'active window'}) right now."]
+                if elems:
+                    parts.append(f"Visible controls: {', '.join(elems)}.")
+                if ocr_snip:
+                    parts.append(f"Screen text: {ocr_snip}")
+                parts.append(f"(Cloud visual AI is offline: {reason}.)")
+                return AIResponse(
+                    text=" ".join(parts),
+                    used_tools=["rocket_vision", "inspect_screen_now"],
+                    online=False,
+                )
+
+        # 6b. Screenshot
         if "screenshot" in low_clean or "capture screen" in low_clean or "look at my screen" in low_clean:
             res = self.tools.screenshot.capture()
             if res.get("ok"):

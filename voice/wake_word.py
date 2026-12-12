@@ -140,9 +140,12 @@ class WakeWordListener:
 
                     now_t = time.monotonic()
                     if candidate and (now_t - last_wake_at) >= 1.2:
-                        if any(
-                            trigger in candidate
-                            for trigger in (phrase, "rocket stop", "stop talking", "be quiet")
+                        candidate_words = " ".join(candidate.split())
+                    phrase_words = " ".join(phrase.split())
+                    triggers = (phrase_words, "rocket stop", "stop talking", "be quiet")
+                    if any(
+                            candidate_words == trigger or candidate_words.endswith(" " + trigger)
+                            for trigger in triggers
                         ):
                             last_wake_at = now_t
                             rec.Reset()

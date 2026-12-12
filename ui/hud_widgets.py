@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtCore import QPointF, QRectF, QTimer, Qt
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -13,6 +13,7 @@ from PySide6.QtGui import (
     QPen,
     QPixmap,
     QPolygonF,
+    QRadialGradient,
 )
 from PySide6.QtWidgets import QFrame, QLabel, QPushButton, QWidget
 
@@ -685,3 +686,207 @@ def make_hud_icon(kind: str, color_hex: str = "#00F0FF", size: int = 24) -> QIco
 
     p.end()
     return QIcon(pm)
+
+
+class RocketVisionButton(QPushButton):
+    """Futuristic circular neon eye/camera button with 5 states: OFF, ACTIVATING, ACTIVE, PAUSED, ERROR."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__("", parent)
+        self._vision_state = "OFF"
+        self._hovered = False
+        self._phase = 0.0
+        self.setFixedSize(42, 40)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setObjectName("RocketVisionButton")
+        self.setToolTip("Rocket Vision (Off) — Click to share screen")
+
+        self._anim_timer = QTimer(self)
+        self._anim_timer.timeout.connect(self._tick_anim)
+
+    @property
+    def vision_state(self) -> str:
+        return self._vision_state
+
+    def set_vision_state(self, state: str, detail: str = "") -> None:
+        norm = (state or "OFF").upper()
+        if norm not in ("OFF", "ACTIVATING", "ACTIVE", "PAUSED", "ERROR"):
+            norm = "OFF"
+        self._vision_state = norm
+        if norm == "ACTIVATING":
+            self.setToolTip("Rocket Vision — Scanning & requesting screen feed...")
+            if not self._anim_timer.isActive():
+                self._anim_timer.start(45)
+        elif norm == "ACTIVE":
+            self.setToolTip(detail or "Rocket Vision LIVE — Click to stop sharing immediately")
+            if not self._anim_timer.isActive():
+                self._anim_timer.start(70)
+        elif norm == "PAUSED":
+            self.setToolTip(detail or "Rocket Vision PAUSED — Click to stop or use HUD bar to resume")
+            self._anim_timer.stop()
+        elif norm == "ERROR":
+            self.setToolTip(f"Rocket Vision Error: {detail}" if detail else "Rocket Vision Error — Click to retry")
+            self._anim_timer.stop()
+        else:
+            self.setToolTip("Rocket Vision (Off) — Click to share screen with Rocket")
+            self._anim_timer.stop()
+        self.update()
+
+    def _tick_anim(self) -> None:
+        self._phase = (self._phase + 0.14) % 6.283185
+        self.update()
+
+    def enterEvent(self, event) -> None:  # noqa: N802
+        self._hovered = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:  # noqa: N802
+        self._hovered = False
+        self.update()
+        super().leaveEvent(event)
+
+    def hideEvent(self, event) -> None:  # noqa: N802
+        self._anim_timer.stop()
+        super().hideEvent(event)
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        if self._vision_state in ("ACTIVATING", "ACTIVE") and not self._anim_timer.isActive():
+            self._anim_timer.start(45 if self._vision_state == "ACTIVATING" else 70)
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        import math
+
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        w, h = float(self.width()), float(self.height())
+        cx, cy = w / 2.0, h / 2.0
+        rad = min(w, h) / 2.0 - 3.0
+        st = self._vision_state
+
+        pulse = 0.5 + 0.5 * math.sin(self._phase * 2.0)
+
+        # 1. Subtle outer glow halo
+        if st == "ACTIVE":
+            halo = QRadialGradient(QPointF(cx, cy), rad + 5.0)
+            halo.setColorAt(0.4, QColor(255, 36, 60, int(75 + 45 * pulse)))
+            halo.setColorAt(0.8, QColor(0, 229, 255, int(60 + 35 * pulse)))
+            halo.setColorAt(1.0, QColor(0, 229, 255, 0))
+            p.setPen(Qt.NoPen)
+            p.setBrush(halo)
+            p.drawEllipse(QPointF(cx, cy), rad + 4.5, rad + 4.5)
+        elif st == "ACTIVATING" or self._hovered:
+            halo = QRadialGradient(QPointF(cx, cy), rad + 4.0)
+            halo.setColorAt(0.45, QColor(0, 229, 255, 75))
+            halo.setColorAt(1.0, QColor(0, 229, 255, 0))
+            p.setPen(Qt.NoPen)
+            p.setBrush(halo)
+            p.drawEllipse(QPointF(cx, cy), rad + 4.0, rad + 4.0)
+
+        # 2. Circular dark futuristic body
+        if st == "PAUSED":
+            fill_col = QColor(12, 18, 30, 175)
+        elif st == "ACTIVE":
+            fill_col = QColor(16, 12, 28, 240)
+        elif st == "ERROR":
+            fill_col = QColor(34, 10, 16, 235)
+        else:
+            fill_col = QColor(6, 12, 24, 235) if not self._hovered else QColor(10, 22, 42, 245)
+
+        p.setPen(Qt.NoPen)
+        p.setBrush(fill_col)
+        p.drawEllipse(QPointF(cx, cy), rad, rad)
+
+        # 3. Neon blue & red outline
+        p.setBrush(Qt.NoBrush)
+        if st == "ACTIVE":
+            border_grad = QLinearGradient(0, 0, w, h)
+            border_grad.setColorAt(0.0, QColor("#FF243C"))
+            border_grad.setColorAt(0.5, QColor("#FF4D6D"))
+            border_grad.setColorAt(1.0, QColor("#00E5FF"))
+            p.setPen(QPen(border_grad, 2.2))
+            p.drawEllipse(QPointF(cx, cy), rad, rad)
+        elif st == "ACTIVATING":
+            p.setPen(QPen(QColor(0, 229, 255, 95), 1.6))
+            p.drawEllipse(QPointF(cx, cy), rad, rad)
+            arc_rect = QRectF(cx - rad, cy - rad, rad * 2.0, rad * 2.0)
+            start_deg = int((self._phase / 6.283185) * 360.0)
+            p.setPen(QPen(QColor("#00F2FF"), 2.4, Qt.SolidLine, Qt.RoundCap))
+            p.drawArc(arc_rect, start_deg * 16, 110 * 16)
+            p.setPen(QPen(QColor("#FF2846"), 2.2, Qt.SolidLine, Qt.RoundCap))
+            p.drawArc(arc_rect, (start_deg + 180) * 16, 85 * 16)
+        elif st == "PAUSED":
+            p.setPen(QPen(QColor(95, 130, 165, 145), 1.5))
+            p.drawEllipse(QPointF(cx, cy), rad, rad)
+        elif st == "ERROR":
+            p.setPen(QPen(QColor("#FF2A4B"), 2.0))
+            p.drawEllipse(QPointF(cx, cy), rad, rad)
+        else:
+            border_grad = QLinearGradient(0, 0, w, h)
+            border_grad.setColorAt(0.0, QColor(0, 229, 255, 220 if self._hovered else 155))
+            border_grad.setColorAt(0.75, QColor(0, 165, 255, 200 if self._hovered else 135))
+            border_grad.setColorAt(1.0, QColor(255, 42, 75, 200 if self._hovered else 120))
+            p.setPen(QPen(border_grad, 1.8 if self._hovered else 1.5))
+            p.drawEllipse(QPointF(cx, cy), rad, rad)
+
+        # 4. Futuristic Eye / Camera Lens Icon
+        if st == "PAUSED":
+            eye_col = QColor(125, 155, 185, 175)
+            iris_col = QColor(95, 130, 165, 170)
+        elif st == "ERROR":
+            eye_col = QColor("#FF6B81")
+            iris_col = QColor("#FF2A4B")
+        elif st == "ACTIVE":
+            eye_col = QColor("#FFFFFF")
+            iris_col = QColor("#00F2FF")
+        else:
+            eye_col = QColor("#6BE8FF") if not self._hovered else QColor("#FFFFFF")
+            iris_col = QColor("#00E5FF")
+
+        ew = rad * 1.18
+        eh = rad * 0.68
+        eye_path = QPainterPath()
+        eye_path.moveTo(cx - ew, cy)
+        eye_path.quadTo(cx, cy - eh * 1.35, cx + ew, cy)
+        eye_path.quadTo(cx, cy + eh * 1.35, cx - ew, cy)
+        p.setPen(QPen(eye_col, 1.75, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.setBrush(Qt.NoBrush)
+        p.drawPath(eye_path)
+
+        # Inner cyber lens / pupil
+        p.setPen(QPen(iris_col, 1.5))
+        p.drawEllipse(QPointF(cx, cy), rad * 0.34, rad * 0.34)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor("#FF2846") if st == "ACTIVE" else iris_col)
+        p.drawEllipse(QPointF(cx, cy), rad * 0.14, rad * 0.14)
+
+        # Scanning laser line during ACTIVATING
+        if st == "ACTIVATING":
+            scan_y = cy - eh + (2.0 * eh) * (0.5 + 0.5 * math.sin(self._phase * 2.5))
+            p.setPen(QPen(QColor(0, 245, 255, 210), 1.4))
+            p.drawLine(QPointF(cx - ew * 0.8, scan_y), QPointF(cx + ew * 0.8, scan_y))
+
+        # 5. State micro-badges (LIVE dot, PAUSED bars, ERROR !)
+        if st == "ACTIVE":
+            # Crisp red LIVE dot + tiny LIVE tag
+            p.setPen(QPen(QColor("#050811"), 1.2))
+            p.setBrush(QColor("#FF243C"))
+            p.drawEllipse(QPointF(w - 7.0, 7.0), 4.2, 4.2)
+            p.setPen(QColor("#FF6B81"))
+            f = QFont("Segoe UI", 6, QFont.Bold)
+            p.setFont(f)
+            p.drawText(QRectF(0, h - 10.5, w, 9.5), Qt.AlignCenter, "LIVE")
+        elif st == "PAUSED":
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor("#9FB8D4"))
+            p.drawRect(QRectF(w - 10.5, 4.0, 2.2, 6.0))
+            p.drawRect(QRectF(w - 6.8, 4.0, 2.2, 6.0))
+        elif st == "ERROR":
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor("#FF2A4B"))
+            p.drawEllipse(QPointF(w - 7.0, 7.0), 4.5, 4.5)
+            p.setPen(QColor("#FFFFFF"))
+            p.setFont(QFont("Segoe UI", 6, QFont.Bold))
+            p.drawText(QRectF(w - 11.5, 2.5, 9.0, 9.0), Qt.AlignCenter, "!")
+

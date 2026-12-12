@@ -28,6 +28,7 @@ from ui.hud_widgets import (
     GlowingCapsuleBar,
     GoatCardFrame,
     GoatInputPillFrame,
+    RocketVisionButton,
     make_hud_icon,
 )
 from ui.orb_widget import AssistantOrbWidget
@@ -154,6 +155,10 @@ class HomeChatWidget(QWidget):
     mic_toggled = Signal()
     stop_speaking_requested = Signal()
     screen_look_requested = Signal()
+    vision_toggled = Signal()
+    vision_pause_toggled = Signal()
+    vision_stop_requested = Signal()
+    vision_quality_changed = Signal(str)
     open_apps_requested = Signal()
     open_files_requested = Signal()
     game_mode_requested = Signal()
@@ -418,6 +423,71 @@ class HomeChatWidget(QWidget):
         stage.addLayout(right_col)
         root.addLayout(stage, 1)
 
+        # Compact LIVE ROCKET VISION status bar (hidden when OFF; visible whenever sharing/paused/error)
+        self.vision_live_bar = QFrame()
+        self.vision_live_bar.setObjectName("VisionLiveBar")
+        self.vision_live_bar.setFixedHeight(34)
+        self.vision_live_bar.setMaximumWidth(680)
+        self.vision_live_bar.setStyleSheet(
+            "QFrame#VisionLiveBar { background-color: rgba(8, 14, 28, 0.92); "
+            "border: 1px solid rgba(255, 36, 60, 0.72); border-radius: 17px; }"
+        )
+        vl_lay = QHBoxLayout(self.vision_live_bar)
+        vl_lay.setContentsMargins(12, 3, 8, 3)
+        vl_lay.setSpacing(8)
+
+        self.vision_badge_lbl = QLabel("● LIVE")
+        self.vision_badge_lbl.setStyleSheet(
+            "color: #FF4D6D; font-size: 10.5px; font-weight: 800; letter-spacing: 0.8px; border: none; background: transparent;"
+        )
+        self.vision_info_lbl = QLabel("Screen Vision Ready")
+        self.vision_info_lbl.setStyleSheet(
+            "color: #D7E8FC; font-size: 11px; border: none; background: transparent;"
+        )
+
+        self._vision_quality = "balanced"
+        self.vision_qual_btn = QPushButton("BALANCED")
+        self.vision_qual_btn.setFixedHeight(22)
+        self.vision_qual_btn.setToolTip("Cycle Rocket Vision quality (Low / Balanced / High)")
+        self.vision_qual_btn.setStyleSheet(
+            "QPushButton { background: rgba(0, 229, 255, 0.14); color: #7FE8FF; "
+            "border: 1px solid rgba(0, 229, 255, 0.45); border-radius: 9px; padding: 1px 8px; font-size: 10px; font-weight: 700; }"
+            "QPushButton:hover { background: rgba(0, 229, 255, 0.28); color: #FFFFFF; }"
+        )
+        self.vision_qual_btn.clicked.connect(self._cycle_vision_quality)
+
+        self.vision_pause_btn = QPushButton("Pause")
+        self.vision_pause_btn.setFixedHeight(22)
+        self.vision_pause_btn.setStyleSheet(
+            "QPushButton { background: rgba(255, 255, 255, 0.08); color: #DCE9FA; "
+            "border: 1px solid rgba(127, 151, 184, 0.45); border-radius: 9px; padding: 1px 9px; font-size: 10px; font-weight: 700; }"
+            "QPushButton:hover { border-color: #00E5FF; color: #FFFFFF; }"
+        )
+        self.vision_pause_btn.clicked.connect(self.vision_pause_toggled.emit)
+
+        self.vision_stop_btn = QPushButton("Stop Vision")
+        self.vision_stop_btn.setFixedHeight(22)
+        self.vision_stop_btn.setStyleSheet(
+            "QPushButton { background: rgba(255, 36, 60, 0.24); color: #FF8A9A; "
+            "border: 1px solid #FF2A4B; border-radius: 9px; padding: 1px 9px; font-size: 10px; font-weight: 700; }"
+            "QPushButton:hover { background: #FF243C; color: #FFFFFF; }"
+        )
+        self.vision_stop_btn.clicked.connect(self.vision_stop_requested.emit)
+
+        vl_lay.addWidget(self.vision_badge_lbl)
+        vl_lay.addWidget(self.vision_info_lbl, 1)
+        vl_lay.addWidget(self.vision_qual_btn)
+        vl_lay.addWidget(self.vision_pause_btn)
+        vl_lay.addWidget(self.vision_stop_btn)
+        self.vision_live_bar.setVisible(False)
+
+        vbar_row = QHBoxLayout()
+        vbar_row.setContentsMargins(0, 0, 222, 0)
+        vbar_row.addStretch(1)
+        vbar_row.addWidget(self.vision_live_bar, 4)
+        vbar_row.addStretch(1)
+        root.addLayout(vbar_row)
+
         # Bottom Centered Floating Crimson Stadium Pill ("Ask Rocket anything...")
         # Exact right balance (222px) centers pill at window x=50% directly below Rocket & AI Podium
         pill_row = QHBoxLayout()
@@ -431,8 +501,9 @@ class HomeChatWidget(QWidget):
         pill.setMaximumWidth(680)
         p_lay = QHBoxLayout(pill)
         p_lay.setContentsMargins(10, 6, 14, 6)
-        p_lay.setSpacing(10)
+        p_lay.setSpacing(8)
 
+        # 1. Microphone button
         self.mic_btn = QPushButton("")
         self.mic_btn.setIcon(make_hud_icon("mic", "#00E5FF", 21))
         self.mic_btn.setIconSize(QSize(21, 21))
@@ -446,11 +517,17 @@ class HomeChatWidget(QWidget):
         self._is_speaking = False
         self._is_busy = False
 
+        # 2. Text input field
         self.input_box = QLineEdit()
         self.input_box.setObjectName("PillInput")
         self.input_box.setPlaceholderText("Ask Rocket anything...")
         self.input_box.returnPressed.connect(self._on_send_clicked)
         p_lay.addWidget(self.input_box, 1)
+
+        # 3. ROCKET VISION button (directly beside the typing bar)
+        self.vision_btn = RocketVisionButton()
+        self.vision_btn.clicked.connect(self.vision_toggled.emit)
+        p_lay.addWidget(self.vision_btn)
 
         self.stop_speak_btn = QPushButton("Stop")
         self.stop_speak_btn.setObjectName("DangerButton")
@@ -460,6 +537,7 @@ class HomeChatWidget(QWidget):
         self.stop_speak_btn.clicked.connect(self.stop_speaking_requested.emit)
         p_lay.addWidget(self.stop_speak_btn)
 
+        # 4. Send button
         self.send_btn = QPushButton("")
         self.send_btn.setIcon(make_hud_icon("send", "#6BE8FF", 22))
         self.send_btn.setIconSize(QSize(22, 22))
@@ -580,6 +658,62 @@ class HomeChatWidget(QWidget):
         self.send_btn.setEnabled(True)
         self.input_box.setEnabled(True)
         self._sync_stop_button()
+
+    def _cycle_vision_quality(self) -> None:
+        order = ("low", "balanced", "high")
+        idx = order.index(self._vision_quality) if self._vision_quality in order else 1
+        nxt = order[(idx + 1) % len(order)]
+        self.set_vision_quality_label(nxt)
+        self.vision_quality_changed.emit(nxt)
+
+    def set_vision_quality_label(self, quality: str) -> None:
+        q = quality if quality in ("low", "balanced", "high") else "balanced"
+        self._vision_quality = q
+        self.vision_qual_btn.setText(q.upper())
+
+    def set_vision_state(self, state: str, detail: str = "", quality: str = "balanced") -> None:
+        norm = (state or "OFF").upper()
+        self.vision_btn.set_vision_state(norm, detail)
+        self.set_vision_quality_label(quality)
+
+        if norm == "OFF":
+            self.vision_live_bar.setVisible(False)
+            return
+
+        self.vision_live_bar.setVisible(True)
+        if norm == "ACTIVATING":
+            self.vision_badge_lbl.setText("◌ SCANNING")
+            self.vision_badge_lbl.setStyleSheet(
+                "color: #00E5FF; font-size: 10.5px; font-weight: 800; letter-spacing: 0.8px; border: none; background: transparent;"
+            )
+            self.vision_pause_btn.setEnabled(False)
+            self.vision_pause_btn.setText("Pause")
+        elif norm == "ACTIVE":
+            self.vision_badge_lbl.setText("● LIVE")
+            self.vision_badge_lbl.setStyleSheet(
+                "color: #FF3B5C; font-size: 10.5px; font-weight: 800; letter-spacing: 0.8px; border: none; background: transparent;"
+            )
+            self.vision_pause_btn.setEnabled(True)
+            self.vision_pause_btn.setText("Pause")
+        elif norm == "PAUSED":
+            self.vision_badge_lbl.setText("❚❚ PAUSED")
+            self.vision_badge_lbl.setStyleSheet(
+                "color: #FFB020; font-size: 10.5px; font-weight: 800; letter-spacing: 0.8px; border: none; background: transparent;"
+            )
+            self.vision_pause_btn.setEnabled(True)
+            self.vision_pause_btn.setText("Resume")
+        elif norm == "ERROR":
+            self.vision_badge_lbl.setText("⚠ ERROR")
+            self.vision_badge_lbl.setStyleSheet(
+                "color: #FF2A4B; font-size: 10.5px; font-weight: 800; letter-spacing: 0.8px; border: none; background: transparent;"
+            )
+            self.vision_pause_btn.setEnabled(False)
+        if detail:
+            self.vision_info_lbl.setText(detail[:62])
+
+    def set_vision_activity(self, summary: str) -> None:
+        if summary:
+            self.vision_info_lbl.setText(summary[:62])
 
     def append_message(
         self,

@@ -108,6 +108,12 @@ def build() -> int:
         "pythoncom",
         "--hidden-import",
         "pycaw.pycaw",
+        "--hidden-import",
+        "mss",
+        "--hidden-import",
+        "mss.windows",
+        "--hidden-import",
+        "comtypes.client",
         "--collect-all",
         "vosk",
     ]
