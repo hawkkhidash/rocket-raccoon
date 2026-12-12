@@ -57,10 +57,13 @@ def build() -> int:
             src_item = out_app_dir / name
             if src_item.exists():
                 dst_item = preserve_backup / name
-                if src_item.is_dir():
-                    shutil.copytree(src_item, dst_item)
-                else:
-                    shutil.copy2(src_item, dst_item)
+                try:
+                    shutil.move(str(src_item), str(dst_item))
+                except OSError:
+                    if src_item.is_dir():
+                        shutil.copytree(src_item, dst_item)
+                    else:
+                        shutil.copy2(src_item, dst_item)
 
     # Exclude bloated Qt modules not used by Rocket so the bundle stays lean on 8GB laptops
     excludes = [
@@ -123,10 +126,18 @@ def build() -> int:
         if preserve_backup.exists():
             for item in preserve_backup.iterdir():
                 dst = out_app_dir / item.name
-                if item.is_dir():
-                    shutil.copytree(item, dst, dirs_exist_ok=True)
-                else:
-                    shutil.copy2(item, dst)
+                try:
+                    if dst.exists():
+                        if dst.is_dir():
+                            shutil.rmtree(dst, ignore_errors=True)
+                        else:
+                            dst.unlink(missing_ok=True)
+                    shutil.move(str(item), str(dst))
+                except OSError:
+                    if item.is_dir():
+                        shutil.copytree(item, dst, dirs_exist_ok=True)
+                    else:
+                        shutil.copy2(item, dst)
         print(f"Build succeeded! Portable Windows app ready at: {out_app_dir / 'RocketRaccoon.exe'}")
 
     # Clean intermediate build dir if desired? Keep spec/build neat

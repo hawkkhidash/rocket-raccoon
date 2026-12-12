@@ -195,10 +195,15 @@ class TextToSpeechEngine:
                         pythoncom.PumpWaitingMessages()
                     except Exception:
                         pass
-                wait_timeout = 0.018 if self._speaking else 0.05
+                wait_timeout = 0.010 if self._speaking else 0.05
                 try:
                     cmd, payload = self._queue.get(timeout=wait_timeout)
                 except queue.Empty:
+                    if event_sink is not None and pythoncom is not None:
+                        try:
+                            pythoncom.PumpWaitingMessages()
+                        except Exception:
+                            pass
                     # Poll SAPI RunningState (1 = done, 2 = speaking)
                     try:
                         if self._speaking and voice.Status.RunningState == 1:
