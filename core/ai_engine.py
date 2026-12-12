@@ -16,6 +16,7 @@ from core.config import ConfigManager, PROVIDER_PRESETS
 from core.conversation import ConversationManager
 from core.memory import MemoryStore
 from core.personality import PersonalityEngine
+from core.reasoning import ReasoningEngine
 from tools.registry import ToolRegistry
 from voice.speech_to_text import clean_transcript_artifacts
 
@@ -48,6 +49,7 @@ class AIEngine:
         self.conversation = conversation
         self.personality = personality
         self.tools = tools
+        self.reasoning = ReasoningEngine(self.memory, self.tools)
         self.last_connection_ok: bool = config.has_api_credentials()
         self.last_status_message: str = (
             "Ready" if self.last_connection_ok else "Offline (API key not configured)"
@@ -215,13 +217,102 @@ class AIEngine:
             self.config.logger.warning("AI connection check failed: %s", friendly)
             return False, friendly
 
+    def _execute_single_step(
+        self,
+        step_text: str,
+        status_callback: Callable[[str], None] | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> AIResponse:
+        """Execute one logical action step using self-correction, local fast-path, or cloud fallback."""
+        has_creds = self.config.has_api_credentials()
+        fast_resp = self._try_fast_local_command(step_text, status_callback=status_callback, online=has_creds)
+        if fast_resp is not None:
+            self.reasoning.update_from_result(
+                step_text,
+                step_text,
+                fast_resp.used_tools,
+                {"ok": not bool(fast_resp.error)},
+            )
+            return fast_resp
+        if not has_creds:
+            return self._local_fallback(step_text, reason="No API key configured")
+        return self._run_llm_loop(step_text, status_callback=status_callback, cancel_event=cancel_event)
+
+    def _run_multi_step_plan(
+        self,
+        steps: list[str],
+        raw_input: str,
+        status_callback: Callable[[str], None] | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> AIResponse:
+        """Execute ordered multi-step user plans with cancellation, inter-step settle, and partial recovery."""
+        self.reasoning.ctx.current_task = raw_input
+        used_tools: list[str] = []
+        completed_notes: list[str] = []
+        failed_notes: list[str] = []
+
+        for idx, step in enumerate(steps):
+            if cancel_event and cancel_event.is_set():
+                return AIResponse(text="", used_tools=used_tools, online=self.last_connection_ok, cancelled=True)
+
+            corr = self.reasoning.self_correct_input(step)
+            step_cmd = corr.corrected or step
+            if status_callback:
+                status_callback(f"Step {idx + 1}/{len(steps)}: {step_cmd}")
+
+            has_creds = self.config.has_api_credentials()
+            step_resp = self._try_fast_local_command(step_cmd, status_callback=status_callback, online=has_creds)
+            if step_resp is None:
+                step_resp = self._local_fallback(step_cmd, reason="Multi-step reflex")
+
+            for t in step_resp.used_tools:
+                if t not in used_tools:
+                    used_tools.append(t)
+
+            if step_resp.error:
+                failed_notes.append(step_cmd)
+                # Abort downstream dependent browser/search steps only if opening browser/site itself failed
+                if idx == 0 and any(k in step_cmd for k in ("chrome", "edge", "browser")):
+                    return AIResponse(
+                        text=f"Stopped early at `{step_cmd}`: {step_resp.error}",
+                        used_tools=used_tools,
+                        online=self.last_connection_ok,
+                        error=step_resp.error,
+                    )
+            else:
+                completed_notes.append(step_cmd)
+                self.reasoning.update_from_result(step, step_cmd, step_resp.used_tools, {"ok": True})
+                # Brief async settle between dependent steps (e.g. Chrome launch -> YouTube -> search -> video)
+                if idx < len(steps) - 1 and not (cancel_event and cancel_event.is_set()):
+                    time.sleep(0.20)
+
+        self.reasoning.ctx.current_task = ""
+        if failed_notes and not completed_notes:
+            return AIResponse(
+                text=f"None of those steps worked cleanly ({', '.join(failed_notes)}).",
+                used_tools=used_tools,
+                online=self.last_connection_ok,
+                error="Multi-step task failed",
+            )
+        if failed_notes:
+            return AIResponse(
+                text=f"Finished `{', '.join(completed_notes)}`, though `{', '.join(failed_notes)}` ran into a snag.",
+                used_tools=used_tools,
+                online=self.last_connection_ok,
+            )
+        return AIResponse(
+            text=f"All done. That wasn't so difficult, was it? Completed: {', '.join(completed_notes)}.",
+            used_tools=used_tools,
+            online=self.last_connection_ok,
+        )
+
     def process_message(
         self,
         user_text: str,
         status_callback: Callable[[str], None] | None = None,
         cancel_event: threading.Event | None = None,
     ) -> AIResponse:
-        """Process a user prompt via cloud LLM + tools, or fall back to local command brain."""
+        """Process a user prompt with self-correction, contextual reasoning, fast routing, or cloud AI."""
         cleaned = clean_transcript_artifacts((user_text or "").strip())
         if not cleaned:
             return AIResponse(text="Say something first, boss. I'm good, not psychic.", online=self.last_connection_ok)
@@ -229,9 +320,46 @@ class AIEngine:
         with self._conv_lock:
             self.conversation.append_user_message(cleaned)
 
+        # 1. Self-correct STT mistakes, typos & learned personal speech patterns BEFORE execution
+        corr = self.reasoning.self_correct_input(cleaned)
+        effective_text = corr.corrected or cleaned
+        if corr.changed and corr.heard_fragment and corr.resolved_fragment:
+            self.reasoning.ctx.last_corrected_target = (corr.heard_fragment, corr.resolved_fragment)
+
         has_creds = self.config.has_api_credentials()
-        fast_resp = self._try_fast_local_command(cleaned, status_callback=status_callback, online=has_creds)
+
+        # 2. Check adaptive corrections ("no, I meant ..."), clarification replies, & contextual references
+        ctx_hit = self.reasoning.check_context_and_feedback(
+            effective_text,
+            step_runner=lambda s: self._execute_single_step(s, status_callback=status_callback, cancel_event=cancel_event),
+        )
+        if ctx_hit is not None:
+            reply_text = str(ctx_hit.get("text", "Done."))
+            used = list(ctx_hit.get("used_tools") or [])
+            resp = AIResponse(text=reply_text, used_tools=used, online=has_creds)
+            self.reasoning.update_from_result(cleaned, effective_text, used, {"ok": True})
+            if not (cancel_event and cancel_event.is_set()):
+                with self._conv_lock:
+                    self.conversation.append_assistant_message(resp.text)
+            return resp
+
+        # 3. Multi-step natural task planner ("Open Chrome, go to YouTube, search for Rocket Raccoon, and open the first video")
+        steps = self.reasoning.plan_steps(effective_text)
+        if len(steps) >= 2:
+            resp = self._run_multi_step_plan(steps, cleaned, status_callback=status_callback, cancel_event=cancel_event)
+            if resp.cancelled or (cancel_event and cancel_event.is_set()):
+                return resp
+            with self._conv_lock:
+                self.conversation.append_assistant_message(resp.text)
+            return resp
+
+        # 4. Instant single-step local fast-path
+        fast_resp = self._try_fast_local_command(effective_text, status_callback=status_callback, online=has_creds)
         if fast_resp is not None:
+            if corr.changed and corr.resolved_fragment and not fast_resp.error:
+                nice_target = "YouTube" if corr.resolved_fragment.lower() == "youtube" else corr.resolved_fragment.title()
+                fast_resp.text = f"Got it, boss. You meant {nice_target}. {fast_resp.text}"
+            self.reasoning.update_from_result(cleaned, effective_text, fast_resp.used_tools, {"ok": not bool(fast_resp.error)})
             if not (cancel_event and cancel_event.is_set()):
                 with self._conv_lock:
                     self.conversation.append_assistant_message(fast_resp.text)
@@ -240,18 +368,20 @@ class AIEngine:
         if not has_creds:
             self.last_connection_ok = False
             self.last_status_message = "Offline (API key missing)"
-            resp = self._local_fallback(cleaned, reason="No API key configured")
+            resp = self._local_fallback(effective_text, reason="No API key configured")
+            self.reasoning.update_from_result(cleaned, effective_text, resp.used_tools, {"ok": not bool(resp.error)})
             if not (cancel_event and cancel_event.is_set()):
                 with self._conv_lock:
                     self.conversation.append_assistant_message(resp.text)
             return resp
 
         try:
-            resp = self._run_llm_loop(cleaned, status_callback=status_callback, cancel_event=cancel_event)
+            resp = self._run_llm_loop(effective_text, status_callback=status_callback, cancel_event=cancel_event)
             if resp.cancelled or (cancel_event and cancel_event.is_set()):
                 return AIResponse(text="", online=self.last_connection_ok, cancelled=True)
             self.last_connection_ok = True
             self.last_status_message = f"Online ({self.config.settings.model})"
+            self.reasoning.update_from_result(cleaned, effective_text, resp.used_tools, {"ok": not bool(resp.error)})
             with self._conv_lock:
                 self.conversation.append_assistant_message(resp.text)
             return resp
@@ -452,9 +582,20 @@ class AIEngine:
     ) -> AIResponse:
         client = self._build_client()
         self.personality.set_sarcasm_level(self.config.settings.sarcasm_level)
+        c = self.reasoning.ctx
+        ctx_parts = []
+        if c.current_app:
+            ctx_parts.append(f"Current app: {c.current_app}")
+        if c.current_website:
+            ctx_parts.append(f"Current website: {c.current_website}")
+        if c.active_tab_title:
+            ctx_parts.append(f"Active tab: {c.active_tab_title}")
+        if c.previous_search_query:
+            ctx_parts.append(f"Previous search query: {c.previous_search_query}")
         system_prompt = self.personality.build_system_prompt(
             memories_summary=self.memory.format_memories_for_prompt(),
             allowed_dirs=self.config.settings.allowed_directories,
+            extra_context="; ".join(ctx_parts),
         )
 
         messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
@@ -650,6 +791,39 @@ class AIEngine:
             res = self.tools.browser.stop_scrolling()
             return _respond(res, "stop_scrolling")
 
+        # 0z. Adaptive correction inspection & removal ("show learned corrections", "forget correction X")
+        if low_clean in ("show learned corrections", "show voice corrections", "list corrections", "list voice corrections"):
+            rows = self.memory.list_corrections()
+            if not rows:
+                return AIResponse(text="No custom voice corrections learned yet.", used_tools=[], online=online)
+            txt = ", ".join(f"`{r['heard_phrase']}` -> `{r['corrected_phrase']}`" for r in rows[:10])
+            return AIResponse(text=f"Learned corrections: {txt}", used_tools=[], online=online)
+
+        m_forget = re.match(r"^(?:forget|delete|remove)\s+(?:voice\s+)?correction\s+(.+)$", low_clean)
+        if m_forget:
+            phrase = m_forget.group(1).strip().strip("'\"")
+            self.memory.delete_correction(phrase)
+            self.reasoning.invalidate_corrections_cache()
+            return AIResponse(text=f"Forgot voice correction for `{phrase}`.", used_tools=[], online=online)
+
+        # 0y. Direct website shortcuts ("go to youtube", "go to google", "go to amazon", "go to wikipedia")
+        m_goto = re.match(r"^(?:go\s+to|visit)\s+(youtube|google|amazon|wikipedia|gmail|github)$", low_clean)
+        if m_goto:
+            site_kw = m_goto.group(1)
+            site_map = {
+                "youtube": "https://www.youtube.com",
+                "google": "https://www.google.com",
+                "amazon": "https://www.amazon.com",
+                "wikipedia": "https://en.wikipedia.org",
+                "gmail": "https://mail.google.com",
+                "github": "https://github.com",
+            }
+            res = self.tools.apps.open_website(site_map[site_kw])
+            if res.get("ok"):
+                self.reasoning.ctx.current_website = site_kw
+                self.reasoning.ctx.current_app = "Google Chrome"
+                return AIResponse(text=self.personality.format_tool_quip("open_website", url=res["url"]), used_tools=["open_website"], online=online)
+
         # 0a. Compound "open <site> and search (for) <query>" ("open YouTube and search for Minecraft")
         m_compound = re.match(
             r"^(?:open|go\s+to|launch)\s+(youtube|google|amazon|wikipedia)\s+and\s+search(?:\s+for)?\s+(.+)$",
@@ -836,7 +1010,7 @@ class AIEngine:
                 mode = "up"
             if status_callback:
                 status_callback("Scrolling browser page")
-            res = self.tools.browser.scroll_page(mode=mode)
+            res = self.reasoning.scroll_with_recovery(mode=mode)
             if res.get("ok"):
                 if mode.startswith("continuous"):
                     return AIResponse(
@@ -844,8 +1018,9 @@ class AIEngine:
                         used_tools=["browser_control"],
                         online=online,
                     )
+                prefix = "Had a little malfunction there. Fixed it— " if res.get("recovered") else ""
                 return AIResponse(
-                    text=self.personality.format_tool_quip("scroll_page", mode=mode.replace("_", " ")),
+                    text=prefix + self.personality.format_tool_quip("scroll_page", mode=mode.replace("_", " ")),
                     used_tools=["browser_control"],
                     online=online,
                 )
@@ -862,8 +1037,9 @@ class AIEngine:
             kind = "video" if cleaned_link_phrase.endswith("video") else "any"
             res = self.tools.browser.click_or_open_link(ordinal=idx, kind=kind, new_tab=in_new_tab)
             if res.get("needs_clarification"):
+                self.reasoning.ctx.pending_clarification = {"kind": "click_link", "candidates": res.get("candidates", []), "raw": low_clean}
                 opts = ", ".join(f"`{c['title']}`" for c in res.get("candidates", []))
-                return AIResponse(text=f"{res['error']} Candidates: {opts}", used_tools=["browser_control"], online=online)
+                return AIResponse(text=f"Hold on. {res['error']} Candidates: {opts}", used_tools=["browser_control"], online=online)
             if res.get("ok"):
                 return AIResponse(text=self.personality.format_tool_quip("click_link", title=res.get("title", "link")), used_tools=["browser_control"], online=online)
             return AIResponse(text=res.get("error", "Could not open that link."), used_tools=["browser_control"], online=online, error=res.get("error", ""))
@@ -884,8 +1060,9 @@ class AIEngine:
         if m_btn:
             res = self.tools.browser.click_or_open_link(query=m_btn.group(1).strip(), kind="button", new_tab=in_new_tab)
             if res.get("needs_clarification"):
+                self.reasoning.ctx.pending_clarification = {"kind": "click_link", "candidates": res.get("candidates", []), "raw": low_clean}
                 opts = ", ".join(f"`{c['title']}`" for c in res.get("candidates", []))
-                return AIResponse(text=f"{res['error']} Candidates: {opts}", used_tools=["browser_control"], online=online)
+                return AIResponse(text=f"Hold on. {res['error']} Candidates: {opts}", used_tools=["browser_control"], online=online)
             if res.get("ok"):
                 return AIResponse(text=self.personality.format_tool_quip("click_link", title=res.get("title", "button")), used_tools=["browser_control"], online=online)
             return AIResponse(text=res.get("error", "Could not find that button."), used_tools=["browser_control"], online=online, error=res.get("error", ""))
@@ -894,8 +1071,9 @@ class AIEngine:
         if m_link_q:
             res = self.tools.browser.click_or_open_link(query=m_link_q.group(1).strip(), kind="link", new_tab=in_new_tab)
             if res.get("needs_clarification"):
+                self.reasoning.ctx.pending_clarification = {"kind": "click_link", "candidates": res.get("candidates", []), "raw": low_clean}
                 opts = ", ".join(f"`{c['title']}`" for c in res.get("candidates", []))
-                return AIResponse(text=f"{res['error']} Candidates: {opts}", used_tools=["browser_control"], online=online)
+                return AIResponse(text=f"Hold on. {res['error']} Candidates: {opts}", used_tools=["browser_control"], online=online)
             if res.get("ok"):
                 return AIResponse(text=self.personality.format_tool_quip("click_link", title=res.get("title", "link")), used_tools=["browser_control"], online=online)
             return AIResponse(text=res.get("error", "Could not find that link."), used_tools=["browser_control"], online=online, error=res.get("error", ""))
@@ -917,8 +1095,11 @@ class AIEngine:
             if q:
                 if status_callback:
                     status_callback(f"Searching for {q}")
-                res = self.tools.browser.search_in_active_site(q)
+                res = self.tools.browser.search_in_active_site(q, preferred_site=self.reasoning.ctx.current_website)
                 if res.get("ok"):
+                    self.reasoning.ctx.previous_search_query = q
+                    if res.get("site"):
+                        self.reasoning.ctx.current_website = str(res["site"]).lower()
                     note = f" ({res['note']})" if res.get("note") else ""
                     return AIResponse(
                         text=self.personality.format_tool_quip("site_search", site=res.get("site", "active site"), query=q) + note,
@@ -1116,6 +1297,8 @@ class AIEngine:
         if low_clean in ("open youtube", "youtube"):
             res = self.tools.apps.open_website("https://www.youtube.com")
             if res.get("ok"):
+                self.reasoning.ctx.current_website = "youtube"
+                self.reasoning.ctx.current_app = "Google Chrome"
                 return AIResponse(
                     text=(
                         self.personality.format_tool_quip("open_website", url=res["url"])
@@ -1155,11 +1338,12 @@ class AIEngine:
             if self._looks_like_folder_or_path(target):
                 if status_callback:
                     status_callback(f"Opening {target}")
-                res = self.tools.files.open_path(target)
+                res = self.reasoning.open_folder_with_recovery(target)
                 if res.get("ok"):
                     q_cat = "open_folder" if res.get("kind") == "folder" else "open_file"
+                    rec_note = "Had a little malfunction there. Fixed it— " if res.get("recovered") else ""
                     return AIResponse(
-                        text=self.personality.format_tool_quip(q_cat, name=res["name"]),
+                        text=rec_note + self.personality.format_tool_quip(q_cat, name=res["name"]),
                         used_tools=["open_path"],
                         online=online,
                     )
@@ -1183,8 +1367,13 @@ class AIEngine:
 
             if status_callback:
                 status_callback(f"Launching {target}")
-            res = self.tools.apps.open_app(target)
+            res = self.reasoning.open_app_with_recovery(target)
             if res.get("ok"):
+                if str(res.get("target", "")).startswith("http"):
+                    for s in ("youtube", "google", "amazon", "wikipedia", "gmail", "github"):
+                        if s in str(res.get("target", "")).lower():
+                            self.reasoning.ctx.current_website = s
+                            break
                 return AIResponse(
                     text=self.personality.format_tool_quip("open_app", app=res["app"].title()),
                     used_tools=["open_app"],

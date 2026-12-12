@@ -1315,23 +1315,31 @@ class BrowserController:
 
     # --- PART 1C: Intelligent Active-Website Search -------------------------------
 
-    def search_in_active_site(self, query: str, browser: str = "") -> dict[str, Any]:
-        """Detect the active website (YouTube, Google, Amazon, Wikipedia, etc.) and search inside that SAME tab."""
+    def search_in_active_site(self, query: str, browser: str = "", preferred_site: str = "") -> dict[str, Any]:
+        """Detect the active website (or recent contextual site) and search inside that SAME tab."""
         q = (query or "").strip()
         if not q:
             return {"ok": False, "error": "What would you like me to search for?"}
 
+        pref = (preferred_site or "").strip().lower()
         win, err = self._find_browser_window(browser)
         if not win:
-            # No browser open -> open clean Google search cleanly
-            url = f"https://www.google.com/search?q={urllib.parse.quote_plus(q)}"
+            encoded = urllib.parse.quote_plus(q)
+            if "youtube" in pref:
+                url, s_label = f"https://www.youtube.com/results?search_query={encoded}", "YouTube"
+            elif "amazon" in pref:
+                url, s_label = f"https://www.amazon.com/s?k={encoded}", "Amazon"
+            elif "wikipedia" in pref:
+                url, s_label = f"https://en.wikipedia.org/w/index.php?search={encoded}", "Wikipedia"
+            else:
+                url, s_label = f"https://www.google.com/search?q={encoded}", "Google"
             res = self.open_new_tab(url=url)
             if res.get("ok"):
                 return {
                     "ok": True,
                     "action": "search_in_active_site",
-                    "site": "Google",
-                    "fallback": True,
+                    "site": s_label,
+                    "fallback": s_label == "Google" and "google" not in pref,
                     "query": q,
                     "url": url,
                 }
@@ -1341,6 +1349,8 @@ class BrowserController:
         label = self._browser_label(win)
         site = self._detect_active_site(hwnd, browser)
         host = site.get("host", "")
+        if not host and pref:
+            host = f"www.{pref}.com" if "." not in pref else pref
         ws_url = site.get("ws_url", "")
 
         # 1. CDP in-DOM search on current tab

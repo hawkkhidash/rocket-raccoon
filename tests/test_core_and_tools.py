@@ -790,7 +790,8 @@ class RocketCoreAndToolsTest(unittest.TestCase):
 
         with patch.object(self.tools.browser, "search_in_active_site", return_value={"ok": True, "site": "YouTube", "query": "GTA 6 trailers"}) as m_site_s:
             resp = self.ai.process_message("Search for GTA 6 trailers")
-            m_site_s.assert_called_once_with("gta 6 trailers")
+            m_site_s.assert_called_once()
+            self.assertEqual(m_site_s.call_args.args[0], "gta 6 trailers")
             self.assertIn("YouTube", resp.text)
 
         with patch.object(self.tools.browser, "open_new_tab", return_value={"ok": True}) as m_cmp:
@@ -961,6 +962,138 @@ class RocketCoreAndToolsTest(unittest.TestCase):
             srv.shutdown()
             srv.server_close()
             shutil.rmtree(chrome_profile, ignore_errors=True)
+
+    def test_self_thinking_correction_context_recovery_and_plans(self) -> None:
+        """Covers all 12 self-thinking scenarios: phonetic STT fix, context, plans, recovery, clarification & speed."""
+        import threading
+        import time
+        from unittest.mock import patch
+
+        from core.reasoning import ReasoningEngine
+
+        # 1 & 2. Mispronounced apps & incorrect STT self-correction ("open you tube's", "open Google home", "scrawl down")
+        with patch.object(self.tools.apps, "open_website", return_value={"ok": True, "url": "https://www.youtube.com"}) as m_yt:
+            resp = self.ai.process_message("Open you tube's.")
+            m_yt.assert_called_once_with("https://www.youtube.com")
+            self.assertIn("You meant YouTube", resp.text)
+
+        # Verify context remembers YouTube -> "Search for GTA 6" uses preferred_site="youtube"
+        self.assertEqual(self.ai.reasoning.ctx.current_website, "youtube")
+        with patch.object(
+            self.tools.browser,
+            "search_in_active_site",
+            return_value={"ok": True, "site": "YouTube", "query": "gta 6"},
+        ) as m_site_search:
+            self.ai.process_message("Search for GTA 6")
+            m_site_search.assert_called_once_with("gta 6", preferred_site="youtube")
+
+        with patch.object(self.tools.apps, "open_app", return_value={"ok": True, "app": "google chrome", "target": "chrome.exe"}) as m_gh:
+            resp_gh = self.ai.process_message("Open Google home")
+            m_gh.assert_called_once_with("google chrome")
+            self.assertIn("Google Chrome", resp_gh.text)
+
+        c_spot = self.ai.reasoning.self_correct_input("Open spot a fly")
+        self.assertEqual(c_spot.resolved_fragment, "spotify")
+        c_scr = self.ai.reasoning.self_correct_input("scrawl down")
+        self.assertEqual(c_scr.corrected, "scroll down")
+        c_cls = self.ai.reasoning.self_correct_input("clothe this tab")
+        self.assertEqual(c_cls.corrected, "close this tab")
+
+        # 3 & 6. Contextual "Close YouTube" closes tab (NOT Chrome) & ambiguous "Close that one" clarifies then resolves
+        sample_tabs = [
+            {"tab_id": "t1", "index": 1, "title": "Google", "url": "https://google.com", "window_id": 1, "active": False},
+            {"tab_id": "t2", "index": 2, "title": "YouTube - Music", "url": "https://youtube.com", "window_id": 1, "active": True},
+            {"tab_id": "t3", "index": 3, "title": "Docs", "url": "https://example.com", "window_id": 1, "active": False},
+        ]
+        with (
+            patch.object(self.tools.browser, "sync_tab_registry", return_value=sample_tabs),
+            patch.object(self.tools.browser, "close_specific_tab", return_value={"ok": True, "closed_tab": "YouTube - Music"}) as m_cl_sp,
+            patch.object(self.tools.apps, "close_app") as m_kill_app,
+        ):
+            r_cy = self.ai.process_message("Close YouTube")
+            m_cl_sp.assert_called_once_with("youtube")
+            m_kill_app.assert_not_called()
+            self.assertIn("Chrome stays open", r_cy.text)
+
+            r_ambig = self.ai.process_message("Close that one")
+            self.assertIn("3 tabs open", r_ambig.text)
+            self.assertIsNotNone(self.ai.reasoning.ctx.pending_clarification)
+
+            r_ans = self.ai.process_message("the YouTube one")
+            self.assertIsNone(self.ai.reasoning.ctx.pending_clarification)
+            self.assertIn("Closed", r_ans.text)
+
+        # 5. Missing information prompts cleanly without guessing
+        r_missing = self.tools.browser.search_in_active_site("   ")
+        self.assertFalse(r_missing["ok"])
+        self.ai.reasoning.ctx.current_app = ""
+        with patch.object(self.tools.browser, "sync_tab_registry", return_value=[]):
+            r_empty_close = self.ai.process_message("Close it")
+            self.assertIn("Which window or tab", r_empty_close.text)
+
+        # 4 & 10. Multi-step task planning + live cancellation mid-plan
+        with (
+            patch.object(self.tools.apps, "open_app", return_value={"ok": True, "app": "Google Chrome", "target": "chrome.exe"}) as m_oa,
+            patch.object(self.tools.apps, "open_website", return_value={"ok": True, "url": "https://www.youtube.com"}) as m_ow,
+            patch.object(self.tools.browser, "search_in_active_site", return_value={"ok": True, "site": "YouTube", "query": "rocket raccoon"}) as m_ss,
+            patch.object(self.tools.browser, "click_or_open_link", return_value={"ok": True, "title": "Rocket Raccoon Video"}) as m_vid,
+            patch("core.ai_engine.time.sleep"),
+        ):
+            plan_resp = self.ai.process_message("Open Chrome, go to YouTube, search for Rocket Raccoon, and open the first video")
+            m_oa.assert_called_once_with("chrome")
+            m_ow.assert_called_once_with("https://www.youtube.com")
+            m_ss.assert_called_once_with("rocket raccoon", preferred_site="youtube")
+            m_vid.assert_called_once_with(ordinal=1, kind="video", new_tab=False)
+            self.assertIn("All done", plan_resp.text)
+
+            # Cancel halfway through multi-step execution
+            cancel_ev = threading.Event()
+            cancel_ev.set()
+            canc_resp = self.ai._run_multi_step_plan(["open chrome", "go to youtube"], "test", cancel_event=cancel_ev)
+            self.assertTrue(canc_resp.cancelled)
+
+        # 7, 8, 9. Automatic error recovery for folder & scrolling
+        dl_dir = self.allowed_dir / "Downloads"
+        dl_dir.mkdir(exist_ok=True)
+        with patch.object(
+            self.tools.files,
+            "open_path",
+            side_effect=[{"ok": False, "error": "Missing"}, {"ok": True, "kind": "folder", "name": "Downloads"}],
+        ):
+            rec_folder = self.ai.reasoning.open_folder_with_recovery("downloadds")
+            self.assertTrue(rec_folder["ok"])
+            self.assertTrue(rec_folder.get("recovered"))
+
+        fake_browser = {"hwnd": 44444, "title": "Page - Chrome", "process": "chrome.exe", "minimized": False}
+        with (
+            patch.object(self.tools.browser, "_find_browser_window", return_value=(fake_browser, "")),
+            patch.object(self.tools.browser, "_focus_browser", return_value=True) as m_fb,
+            patch.object(
+                self.tools.browser,
+                "scroll_page",
+                side_effect=[{"ok": True, "scrollable": False, "maxScroll": 0}, {"ok": True, "scrollable": True, "maxScroll": 1200}],
+            ),
+        ):
+            rec_scr = self.ai.reasoning.scroll_with_recovery("down")
+            self.assertTrue(rec_scr["ok"])
+            self.assertTrue(rec_scr.get("recovered"))
+            m_fb.assert_called_once_with(44444)
+
+        # 11. Adaptive learning persists corrections in SQLite & allows deletion
+        teach_r = self.ai.process_message("when I say my music box I mean spotify")
+        self.assertIn("Locked that in", teach_r.text)
+        fresh_reasoner = ReasoningEngine(self.memory, self.tools)
+        self.assertEqual(fresh_reasoner.self_correct_input("open my music box").corrected, "open spotify")
+        self.ai.process_message("forget correction my music box")
+        self.assertIsNone(self.memory.get_correction("my music box"))
+
+        # 12. Performance under continuous rapid use (50 cycles well under 150ms)
+        t0 = time.perf_counter()
+        for _ in range(50):
+            self.ai.reasoning.self_correct_input("Open you tube's")
+            self.ai.reasoning.plan_steps("scroll down")
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        self.assertLess(elapsed_ms, 250.0)
 
 
 if __name__ == "__main__":

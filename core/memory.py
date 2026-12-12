@@ -90,6 +90,14 @@ class MemoryStore:
                     details TEXT DEFAULT '',
                     created_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS command_corrections (
+                    heard_phrase TEXT PRIMARY KEY,
+                    corrected_phrase TEXT NOT NULL,
+                    kind TEXT NOT NULL DEFAULT 'phrase',
+                    hit_count INTEGER NOT NULL DEFAULT 1,
+                    updated_at TEXT NOT NULL
+                );
                 """
             )
 
@@ -280,3 +288,48 @@ class MemoryStore:
                 (limit,),
             ).fetchall()
             return [dict(r) for r in rows]
+
+    # --- Adaptive Voice/Command Corrections ---------------------------------------
+
+    def save_correction(self, heard_phrase: str, corrected_phrase: str, kind: str = "phrase") -> None:
+        heard = sanitize_for_memory(" ".join((heard_phrase or "").lower().split()))[:160]
+        corr = sanitize_for_memory(" ".join((corrected_phrase or "").strip().split()))[:200]
+        if not heard or not corr or heard == corr.lower() or "[REDACTED_SENSITIVE]" in heard or "[REDACTED_SENSITIVE]" in corr:
+            return
+        with self._lock, self._conn:
+            self._conn.execute(
+                """
+                INSERT INTO command_corrections (heard_phrase, corrected_phrase, kind, hit_count, updated_at)
+                VALUES (?, ?, ?, 1, ?)
+                ON CONFLICT(heard_phrase) DO UPDATE SET
+                    corrected_phrase = excluded.corrected_phrase,
+                    kind = excluded.kind,
+                    hit_count = command_corrections.hit_count + 1,
+                    updated_at = excluded.updated_at
+                """,
+                (heard, corr, kind[:30] or "phrase", _utc_now()),
+            )
+
+    def get_correction(self, heard_phrase: str) -> str | None:
+        heard = " ".join((heard_phrase or "").lower().split())
+        if not heard:
+            return None
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT corrected_phrase FROM command_corrections WHERE heard_phrase = ?",
+                (heard,),
+            ).fetchone()
+            return str(row["corrected_phrase"]) if row else None
+
+    def list_corrections(self, limit: int = 100) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM command_corrections ORDER BY hit_count DESC, updated_at DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def delete_correction(self, heard_phrase: str) -> None:
+        heard = " ".join((heard_phrase or "").lower().split())
+        with self._lock, self._conn:
+            self._conn.execute("DELETE FROM command_corrections WHERE heard_phrase = ?", (heard,))
