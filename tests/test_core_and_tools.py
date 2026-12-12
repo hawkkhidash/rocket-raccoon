@@ -581,10 +581,28 @@ class RocketCoreAndToolsTest(unittest.TestCase):
         from voice.speech_to_text import _NOISE_BLIP_WORDS
 
         self.assertIn("yeah", _NOISE_BLIP_WORDS)
+        self.assertIn("especially", _NOISE_BLIP_WORDS)
+        self.assertEqual(clean_transcript_artifacts("open your do"), "open youtube")
         self.assertEqual(clean_transcript_artifacts("close this tap"), "close this tab")
         self.assertEqual(clean_transcript_artifacts("close all taps"), "close all tabs")
         self.assertEqual(clean_transcript_artifacts("open a new tap"), "open a new tab")
         self.assertEqual(clean_transcript_artifacts("switch to next tap"), "switch to next tab")
+
+        # 1a. Anti-repeat guard blocks stale LLM web_search/open_website when user didn't ask for it
+        self.assertIsNotNone(
+            self.ai._validate_llm_tool_call("web_search", '{"query": "met mirror", "open_in_browser": true}', "the office")
+        )
+        self.assertIsNotNone(
+            self.ai._validate_llm_tool_call(
+                "web_search", '{"query": "met mirror", "open_in_browser": true}', "oh but you are dog british journal"
+            )
+        )
+        self.assertIsNone(
+            self.ai._validate_llm_tool_call("web_search", '{"query": "cats", "open_in_browser": true}', "search cats")
+        )
+        self.assertIsNone(
+            self.ai._validate_llm_tool_call("web_search", '{"query": "met mirror", "open_in_browser": true}', "search it again")
+        )
 
         # 1b. Google-only web search & open_app("google") priority + duplicate search guard
         with patch("tools.web_search.webbrowser.open") as m_wb:

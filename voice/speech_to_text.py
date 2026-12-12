@@ -28,7 +28,17 @@ VOSK_SMALL_EN_NAME = "vosk-model-small-en-us-0.15"
 VOSK_ACCURATE_EN_URL = "https://alphacephei.com/vosk/models/vosk-model-en-us-0.22-lgraph.zip"
 VOSK_ACCURATE_EN_NAME = "vosk-model-en-us-0.22-lgraph"
 
-_NOISE_BLIP_WORDS = {"huh", "uh", "uhh", "um", "umm", "hm", "hmm", "ah", "oh", "eh", "mhm", "the", "yeah", "yep", "yup"}
+_NOISE_BLIP_WORDS = {
+    "huh", "uh", "uhh", "um", "umm", "hm", "hmm", "ah", "oh", "eh", "mhm",
+    "the", "yeah", "yep", "yup", "especially", "actually", "really", "basically",
+}
+
+_SINGLE_WORD_VALID_COMMANDS = {
+    "stop", "quiet", "cancel", "abort", "wait", "enough", "pause", "mute", "unmute",
+    "play", "next", "previous", "skip", "screenshot", "roast", "refresh", "reload",
+    "time", "date", "chrome", "youtube", "google", "spotify", "notepad", "calculator",
+    "settings", "hello", "hi", "hey", "bye", "thanks",
+}
 
 # Directed stop phrases always trigger interrupt even if TTS recently spoke a common word like "stop"/"wait"
 DIRECTED_STOP_PHRASES = (
@@ -170,7 +180,7 @@ _STT_PREFIX_SLIP_RE = re.compile(
 _STT_HOMOPHONE_PHRASES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\b(?:when|one|then)\s+(?:groom|comb|crump|crum)\b", re.I), "open chrome"),
     (re.compile(r"\bopen\s+(?:groom|comb|crump|from)\b", re.I), "open chrome"),
-    (re.compile(r"\bopen\s+(?:you\s+do|you'd\s+you|you\s+to|your\s+tube)\b", re.I), "open youtube"),
+    (re.compile(r"\bopen\s+(?:your\s+do|you're\s+do|you\s+do|you'd\s+you|you\s+to|your\s+tube)\b", re.I), "open youtube"),
     (re.compile(r"\bopen\s+note\s*bad\b", re.I), "open notepad"),
     (re.compile(r"\bopen\s+down\s*load\b", re.I), "open downloads"),
     (re.compile(r"\b(?:many\s+mice|mini\s+mice|minnie\s+mice)\b", re.I), "minimize"),
@@ -732,10 +742,12 @@ class SpeechToTextEngine:
                         if tts_active and not was_mid and is_tts_self_echo(text, tts_words):
                             continue
 
-                        # 3. Confidence gate: reject room noise (<0.34) & ask to repeat when garbled (<0.48)
-                        if avg_conf < 0.34:
+                        # 3. Confidence & single-word ambient gate: drop noise/stray words & ask to repeat when garbled
+                        if avg_conf < 0.38:
                             continue
-                        if avg_conf < 0.48 and vf_count >= 4 and len(tokens) >= 2:
+                        if len(tokens) == 1 and tokens[0] not in _SINGLE_WORD_VALID_COMMANDS and avg_conf < 0.78:
+                            continue
+                        if avg_conf < 0.56 and vf_count >= 4 and len(tokens) >= 2:
                             if on_unclear:
                                 on_unclear(text)
                             continue
@@ -802,7 +814,14 @@ class SpeechToTextEngine:
                             if on_partial:
                                 on_partial("")
                             final_tokens = _meaningful_tokens(final_res)
-                            if final_res and voiced_frames >= 3 and final_tokens and final_conf >= 0.42:
+                            if final_res and voiced_frames >= 3 and final_tokens and final_conf >= 0.46:
+                                if len(final_tokens) == 1 and final_tokens[0] not in _SINGLE_WORD_VALID_COMMANDS and final_conf < 0.78:
+                                    last_partial = ""
+                                    voiced_frames = 0
+                                    active_utterance = False
+                                    mid_utterance_barge_in = False
+                                    pre_roll.clear()
+                                    continue
                                 if not (tts_active and not mid_utterance_barge_in and is_tts_self_echo(final_res, tts_words)):
                                     if on_final:
                                         on_final(final_res)

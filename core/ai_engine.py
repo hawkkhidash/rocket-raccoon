@@ -370,7 +370,7 @@ class AIEngine:
     def _build_clean_llm_history(self, current_user_text: str) -> list[dict[str, str]]:
         """Ensure strict user/assistant alternation ending on a user turn (required by Gemini)."""
         with self._conv_lock:
-            raw = self.conversation.get_llm_history()[-12:]
+            raw = self.conversation.get_llm_history()[-8:]
         cleaned: list[dict[str, str]] = []
         for entry in raw:
             role = entry.get("role", "")
@@ -386,6 +386,62 @@ class AIEngine:
         if not cleaned:
             cleaned.append({"role": "user", "content": current_user_text})
         return cleaned
+
+    _TOOL_QUERY_STOPWORDS = frozenset(
+        {"the", "and", "for", "with", "from", "into", "about", "this", "that", "your", "you", "web", "google", "search", "find", "open", "show", "look", "link"}
+    )
+
+    @classmethod
+    def _validate_llm_tool_call(cls, fn_name: str, raw_arguments: str, user_text: str) -> str | None:
+        """Prevent the LLM from re-executing stale searches/opens from history on unrelated voice chatter."""
+        u_low = (user_text or "").strip().lower()
+        if not u_low:
+            return "Blocked tool execution on empty user text."
+        if any(tok in u_low for tok in ("again", "repeat", "redo", "same one", "retry")):
+            return None
+
+        try:
+            args = json.loads(raw_arguments) if raw_arguments else {}
+        except json.JSONDecodeError:
+            return None
+
+        u_tokens = {
+            t for t in re.findall(r"[a-z0-9]+", u_low) if len(t) >= 3 and t not in cls._TOOL_QUERY_STOPWORDS
+        }
+
+        if fn_name == "web_search":
+            q = str(args.get("query", "")).strip().lower()
+            q_tokens = {
+                t for t in re.findall(r"[a-z0-9]+", q) if len(t) >= 3 and t not in cls._TOOL_QUERY_STOPWORDS
+            }
+            if q_tokens and not (q_tokens & u_tokens):
+                return (
+                    f"Blocked unrequested web_search('{q}') because your current message "
+                    f"'{user_text}' did not ask to search for '{q}'."
+                )
+
+        if fn_name == "open_website":
+            url = str(args.get("url", "")).strip().lower()
+            domain_tokens = {
+                t for t in re.findall(r"[a-z0-9]+", url)
+                if len(t) >= 3 and t not in {"http", "https", "www", "com", "org", "net", "search", "html"}
+            }
+            if domain_tokens and not (domain_tokens & u_tokens):
+                if not any(v in u_low for v in ("open", "launch", "visit", "go to", "website", "site", "youtube", "google")):
+                    return (
+                        f"Blocked unrequested open_website('{url}') because '{user_text}' did not ask to open it."
+                    )
+
+        if fn_name == "open_app":
+            app = str(args.get("app_name_or_path", "")).strip().lower()
+            a_tokens = {t for t in re.findall(r"[a-z0-9]+", app) if len(t) >= 3}
+            if a_tokens and not (a_tokens & u_tokens):
+                if not any(v in u_low for v in ("open", "launch", "start", "run")):
+                    return (
+                        f"Blocked unrequested open_app('{app}') because '{user_text}' did not ask to launch it."
+                    )
+
+        return None
 
     def _run_llm_loop(
         self,
@@ -469,12 +525,18 @@ class AIEngine:
                 if cancel_event and cancel_event.is_set():
                     return AIResponse(text="", used_tools=used_tools, online=True, cancelled=True)
                 fn_name = tc.function.name
-                used_tools.append(fn_name)
-                if status_callback:
-                    status_callback(f"Executing: {fn_name}")
-                result_dict, result_json = self.tools.execute_tool_json(fn_name, tc.function.arguments)
-                if fn_name == "capture_screenshot" and result_dict.get("ok") and result_dict.get("analyze_with_vision"):
-                    screenshot_to_analyze = result_dict.get("path", "")
+                blocked_reason = self._validate_llm_tool_call(fn_name, tc.function.arguments, user_text)
+                if blocked_reason:
+                    logger.warning("AI guard %s", blocked_reason)
+                    result_dict = {"ok": False, "blocked": True, "error": blocked_reason}
+                    result_json = json.dumps(result_dict, ensure_ascii=False)
+                else:
+                    used_tools.append(fn_name)
+                    if status_callback:
+                        status_callback(f"Executing: {fn_name}")
+                    result_dict, result_json = self.tools.execute_tool_json(fn_name, tc.function.arguments)
+                    if fn_name == "capture_screenshot" and result_dict.get("ok") and result_dict.get("analyze_with_vision"):
+                        screenshot_to_analyze = result_dict.get("path", "")
 
                 messages.append(
                     {
