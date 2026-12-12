@@ -65,20 +65,31 @@ class AIEngine:
                 return model
         return None
 
-    def _create_chat_completion(self, client: OpenAI, **kwargs: Any) -> Any:
+    def _create_chat_completion(
+        self,
+        client: OpenAI,
+        cancel_event: threading.Event | None = None,
+        **kwargs: Any,
+    ) -> Any:
         """Create a completion with transient retry/backoff and Gemini model-retirement 404 recovery."""
         max_attempts = 3
         last_exc: Exception | None = None
         for attempt in range(max_attempts):
+            if cancel_event and cancel_event.is_set():
+                raise InterruptedError("Cancelled by user")
             try:
                 return client.chat.completions.create(**kwargs)
             except (APIConnectionError, APITimeoutError) as exc:
+                if cancel_event and cancel_event.is_set():
+                    raise InterruptedError("Cancelled by user") from exc
                 last_exc = exc
                 if attempt < max_attempts - 1:
                     time.sleep(0.25 * (attempt + 1))
                     continue
                 raise
             except APIStatusError as exc:
+                if cancel_event and cancel_event.is_set():
+                    raise InterruptedError("Cancelled by user") from exc
                 code = getattr(exc, "status_code", None)
                 body = getattr(exc, "body", None)
                 if isinstance(body, list) and body:
@@ -231,12 +242,17 @@ class AIEngine:
 
         try:
             resp = self._run_llm_loop(cleaned, status_callback=status_callback, cancel_event=cancel_event)
+            if resp.cancelled or (cancel_event and cancel_event.is_set()):
+                return AIResponse(text="", online=self.last_connection_ok, cancelled=True)
             self.last_connection_ok = True
             self.last_status_message = f"Online ({self.config.settings.model})"
-            if not resp.cancelled and not (cancel_event and cancel_event.is_set()):
-                self.conversation.append_assistant_message(resp.text)
+            self.conversation.append_assistant_message(resp.text)
             return resp
+        except InterruptedError:
+            return AIResponse(text="", online=self.last_connection_ok, cancelled=True)
         except (AuthenticationError, APIStatusError) as exc:
+            if cancel_event and cancel_event.is_set():
+                return AIResponse(text="", online=self.last_connection_ok, cancelled=True)
             friendly = self._format_api_error(exc)
             self.last_connection_ok = False
             self.last_status_message = friendly
@@ -245,13 +261,18 @@ class AIEngine:
             self.conversation.append_assistant_message(fallback.text)
             return fallback
         except (APIConnectionError, APITimeoutError) as exc:
+            if cancel_event and cancel_event.is_set():
+                return AIResponse(text="", online=self.last_connection_ok, cancelled=True)
+            friendly = f"Cloud AI unreachable ({type(exc).__name__})"
             self.last_connection_ok = False
             self.last_status_message = f"Unreachable ({type(exc).__name__})"
             self.config.logger.warning("AI connection error: %s", exc)
-            fallback = self._local_fallback(cleaned, reason=f"Cloud AI unreachable ({type(exc).__name__})")
+            fallback = self._local_fallback(cleaned, reason=friendly)
             self.conversation.append_assistant_message(fallback.text)
             return fallback
         except Exception as exc:
+            if cancel_event and cancel_event.is_set():
+                return AIResponse(text="", online=self.last_connection_ok, cancelled=True)
             self.last_connection_ok = False
             self.last_status_message = f"Error: {str(exc)[:80]}"
             self.config.logger.exception("Unexpected AI engine failure: %s", exc)
@@ -369,6 +390,7 @@ class AIEngine:
                 return AIResponse(text="", used_tools=used_tools, online=True, cancelled=True)
             completion = self._create_chat_completion(
                 client,
+                cancel_event=cancel_event,
                 model=self.config.settings.model,
                 messages=messages,
                 tools=tool_schemas,

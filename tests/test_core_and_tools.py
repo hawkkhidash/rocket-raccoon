@@ -349,6 +349,40 @@ class RocketCoreAndToolsTest(unittest.TestCase):
             blocked = self.tools.files.open_path(r"C:\Windows")
             self.assertFalse(blocked["ok"])
 
+    def test_mid_command_barge_in_echo_filter_and_error_cancel(self) -> None:
+        import threading
+        from unittest.mock import MagicMock, patch
+        from voice.speech_to_text import is_tts_self_echo, normalize_spoken_tokens
+
+        tts_words = normalize_spoken_tokens(
+            "Your Downloads folder has 66 items of pure chaos and mystery installers."
+        )
+        # Speaker bleed overlapping TTS text should be filtered out
+        self.assertTrue(is_tts_self_echo("downloads folder pure chaos", tts_words))
+        # Fresh user commands spoken mid-TTS must break through immediately
+        self.assertFalse(is_tts_self_echo("open chrome", tts_words))
+        self.assertFalse(is_tts_self_echo("open downloads", tts_words))
+        self.assertFalse(is_tts_self_echo("check cpu usage", tts_words))
+
+        # Cancelling mid-network failure must return cancelled=True with no assistant reply saved
+        self.config.settings.api_provider = "openai"
+        self.config.set_api_key("sk-test-cancel", provider="openai")
+        cancel_ev = threading.Event()
+        fake_client = MagicMock()
+
+        def fail_and_cancel(**kwargs):
+            cancel_ev.set()
+            raise RuntimeError("socket closed")
+
+        fake_client.chat.completions.create.side_effect = fail_and_cancel
+        before_count = len(self.conversation.get_display_messages())
+        with patch.object(self.ai, "_build_client", return_value=fake_client):
+            resp = self.ai.process_message("Summarize my day", cancel_event=cancel_ev)
+        self.assertTrue(resp.cancelled)
+        self.assertEqual(resp.text, "")
+        # Only user message was logged; stale fallback response must NOT be appended
+        self.assertEqual(len(self.conversation.get_display_messages()), before_count + 1)
+
 
 if __name__ == "__main__":
     unittest.main()

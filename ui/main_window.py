@@ -51,6 +51,7 @@ class _VoiceBridge(QObject):
     partial_text = Signal(str)
     final_text = Signal(str)
     interrupt_requested = Signal(str)
+    barge_in_speech = Signal(str)
     audio_level = Signal(float)
     stt_error = Signal(str)
     stt_stopped = Signal()
@@ -632,15 +633,19 @@ class RocketMainWindow(QMainWindow):
         self.home_view.append_message("assistant", greeting)
         self._switch_page(0)
 
-    def _sync_voice_gate(self) -> None:
-        """Keep STT in fast stop-command barge-in mode during AI/TTS instead of deafening it."""
+    def _sync_voice_gate(self, suppress_cooldown: bool = False) -> None:
+        """Keep STT active in barge-in mode during AI/TTS so new speech or stop commands interrupt immediately."""
         worker_busy = bool(self._worker and self._worker.isRunning() and not self._worker.cancelled)
         speaking = bool(self.tts.is_speaking)
-        self.stt.set_barge_in(speaking or worker_busy, self.tts.current_spoken_text if speaking else "")
+        self.stt.set_barge_in(
+            speaking or worker_busy,
+            self.tts.current_spoken_text if speaking else "",
+            suppress_cooldown=suppress_cooldown,
+        )
         self.wake_listener.set_paused(self.stt.is_listening)
 
     @Slot()
-    def _interrupt_rocket(self, reason: str = "") -> None:
+    def _interrupt_rocket(self, reason: str = "", suppress_cooldown: bool = False) -> None:
         """Immediately halt TTS speech and cancel any active AI turn on voice/button/Esc stop."""
         was_active = False
         if self._worker is not None and not self._worker.cancelled:
@@ -652,7 +657,7 @@ class RocketMainWindow(QMainWindow):
         self.tts.stop()
         self.home_view.set_busy(False)
         self.home_view.set_speaking_ui(False)
-        self._sync_voice_gate()
+        self._sync_voice_gate(suppress_cooldown=suppress_cooldown)
         if self.stt.is_listening:
             self.home_view.set_status("Listening", "Stopped — listening...")
         elif was_active:
@@ -762,6 +767,7 @@ class RocketMainWindow(QMainWindow):
         self.voice_bridge.partial_text.connect(self._on_partial_voice_text)
         self.voice_bridge.final_text.connect(self._on_voice_final)
         self.voice_bridge.interrupt_requested.connect(self._on_voice_interrupt)
+        self.voice_bridge.barge_in_speech.connect(self._on_barge_in_speech)
         self.voice_bridge.audio_level.connect(self.home_view.orb.set_audio_level)
         self.voice_bridge.stt_error.connect(self._on_stt_error)
         self.voice_bridge.stt_stopped.connect(self._on_stt_stopped)
@@ -777,6 +783,15 @@ class RocketMainWindow(QMainWindow):
     @Slot(str)
     def _on_voice_interrupt(self, command: str) -> None:
         self._interrupt_rocket(f"voice:{command}")
+
+    @Slot(str)
+    def _on_barge_in_speech(self, partial_text: str) -> None:
+        """Stop previous command/TTS mid-sentence as soon as user starts speaking a new command."""
+        self._interrupt_rocket(f"barge_speech:{partial_text}", suppress_cooldown=True)
+        cleaned = (partial_text or "").strip()
+        if cleaned:
+            self.home_view.transcript_preview.setText(f'Hearing: "{cleaned}"')
+            self.home_view.transcript_preview.setVisible(True)
 
     @Slot(bool)
     def _on_speaking_changed(self, speaking: bool) -> None:
@@ -824,6 +839,7 @@ class RocketMainWindow(QMainWindow):
             on_error=lambda err: self.voice_bridge.stt_error.emit(err),
             on_stopped=lambda: self.voice_bridge.stt_stopped.emit(),
             on_interrupt=lambda cmd: self.voice_bridge.interrupt_requested.emit(cmd),
+            on_barge_in_speech=lambda p: self.voice_bridge.barge_in_speech.emit(p),
             continuous=True,
         )
         self._sync_voice_gate()

@@ -86,6 +86,48 @@ def is_stop_command(text: str) -> bool:
     return cleaned in GENERIC_STOP_WORDS or (len(words) <= 2 and words[-1] in GENERIC_STOP_WORDS)
 
 
+_IMPERATIVE_BREAKTHROUGH_WORDS = {
+    "open",
+    "close",
+    "launch",
+    "start",
+    "search",
+    "find",
+    "check",
+    "mute",
+    "unmute",
+    "pause",
+    "play",
+    "next",
+    "create",
+    "delete",
+    "move",
+    "screenshot",
+    "roast",
+    "what",
+    "how",
+    "why",
+    "who",
+    "when",
+    "where",
+    "tell",
+    "show",
+}
+
+
+def is_tts_self_echo(candidate: str, active_tts_words: set[str] | None = None) -> bool:
+    """Return True when heard words are mostly Rocket's own TTS speaker output bleeding back in."""
+    if not active_tts_words:
+        return False
+    tokens = [t for t in re.findall(r"[a-z]+", (candidate or "").lower()) if t not in _NOISE_BLIP_WORDS]
+    if not tokens:
+        return True
+    hits = sum(1 for t in tokens if t in active_tts_words)
+    if any(t in _IMPERATIVE_BREAKTHROUGH_WORDS for t in tokens) and hits < len(tokens):
+        return False
+    return (hits / len(tokens)) > 0.50
+
+
 def matches_barge_in(candidate: str, active_tts_words: set[str] | None = None) -> str | None:
     """Return matched stop command when candidate speech should interrupt active AI/TTS."""
     cleaned = " ".join(re.findall(r"[a-z]+", (candidate or "").lower()))
@@ -314,14 +356,14 @@ class SpeechToTextEngine:
             self._resume_at = time.monotonic() + 0.30
             self._paused = False
 
-    def set_barge_in(self, active: bool, spoken_text: str = "") -> None:
-        """Switch between full dictation and constrained stop-command listening during AI/TTS."""
+    def set_barge_in(self, active: bool, spoken_text: str = "", suppress_cooldown: bool = False) -> None:
+        """Switch between normal dictation and barge-in mode during AI/TTS without losing new speech."""
         was_active = self._barge_in
         self._barge_in_spoken_words = normalize_spoken_tokens(spoken_text) if active else set()
         self._barge_in = bool(active)
-        if was_active and not active:
-            # Brief echo tail settle so speaker decay doesn't bleed into fresh dictation
-            self._resume_at = max(self._resume_at, time.monotonic() + 0.25)
+        if was_active and not active and not suppress_cooldown and self._barge_in_spoken_words:
+            # Brief echo tail settle only when exiting active speaker output normally
+            self._resume_at = max(self._resume_at, time.monotonic() + 0.15)
 
     def start_listening(
         self,
@@ -331,6 +373,7 @@ class SpeechToTextEngine:
         on_error: Callable[[str], None] | None = None,
         on_stopped: Callable[[], None] | None = None,
         on_interrupt: Callable[[str], None] | None = None,
+        on_barge_in_speech: Callable[[str], None] | None = None,
         continuous: bool = True,
     ) -> bool:
         if self._listening:
@@ -345,7 +388,7 @@ class SpeechToTextEngine:
         self._listening = True
         self._thread = threading.Thread(
             target=self._listen_worker,
-            args=(on_partial, on_final, on_level, on_error, on_stopped, on_interrupt),
+            args=(on_partial, on_final, on_level, on_error, on_stopped, on_interrupt, on_barge_in_speech),
             name="RocketSTTWorker",
             daemon=True,
         )
@@ -420,6 +463,7 @@ class SpeechToTextEngine:
         on_error: Callable[[str], None] | None,
         on_stopped: Callable[[], None] | None,
         on_interrupt: Callable[[str], None] | None,
+        on_barge_in_speech: Callable[[str], None] | None,
     ) -> None:
         audio_q: queue.Queue[bytes] = queue.Queue()
         try:
@@ -429,7 +473,6 @@ class SpeechToTextEngine:
             model = self.ensure_model_loaded()
             device_idx = self.config.settings.mic_device_index
             rec = KaldiRecognizer(model, 16000)
-            barge_rec = KaldiRecognizer(model, 16000, json.dumps(_BARGE_IN_GRAMMAR))
 
             def _audio_cb(indata, frames, time_info, status):
                 if not self._stop_event.is_set() and not self._paused:
@@ -444,22 +487,26 @@ class SpeechToTextEngine:
             hangover_frames = 0
             active_utterance = False
             was_paused = False
-            was_barge_in = False
+            mid_utterance_barge_in = False
             last_partial = ""
             last_interrupt_at = 0.0
+            last_barge_speech_at = 0.0
             silence_flush_chunk = b"\x00" * 1600  # 50ms @ 16kHz int16
+
+            def _meaningful_tokens(phrase: str) -> list[str]:
+                return [t for t in re.findall(r"[a-z]+", (phrase or "").lower()) if t not in _NOISE_BLIP_WORDS]
 
             with stream:
                 while not self._stop_event.is_set():
-                    if self._paused or (not self._barge_in and time.monotonic() < self._resume_at):
+                    if self._paused or (not self._barge_in and not mid_utterance_barge_in and time.monotonic() < self._resume_at):
                         if not was_paused:
                             rec.Reset()
-                            barge_rec.Reset()
                             pre_roll.clear()
                             last_partial = ""
                             voiced_frames = 0
                             hangover_frames = 0
                             active_utterance = False
+                            mid_utterance_barge_in = False
                             if on_partial:
                                 on_partial("")
                             was_paused = True
@@ -491,61 +538,25 @@ class SpeechToTextEngine:
                     pcm_16k = _remove_dc_offset(pcm_16k)
                     rms_raw = _pcm16_rms_raw(pcm_16k)
 
-                    # Handle transition into or out of barge-in stop-listening mode
                     in_barge = self._barge_in
-                    if in_barge != was_barge_in:
-                        was_barge_in = in_barge
-                        pre_roll.clear()
-                        last_partial = ""
-                        voiced_frames = 0
-                        hangover_frames = 0
-                        active_utterance = False
-                        if in_barge:
-                            barge_rec.Reset()
-                            rec.Reset()
-                            if on_partial:
-                                on_partial("")
-                        else:
-                            rec.Reset()
-
-                    if in_barge:
-                        # Constrained stop-command mode during TTS/Thinking (fast ~150ms interrupt detection)
-                        barge_gate = max(210.0, noise_floor * 2.0)
-                        is_loud = rms_raw >= barge_gate
-                        if on_level:
-                            on_level(min(1.0, rms_raw / 5200.0) if is_loud else 0.05)
-                        processed_barge = agc.process(pcm_16k, voiced=is_loud)
-                        if not is_loud:
-                            pre_roll.append(processed_barge)
-                            continue
-                        while pre_roll:
-                            barge_rec.AcceptWaveform(pre_roll.popleft())
-
-                        candidate = ""
-                        if barge_rec.AcceptWaveform(processed_barge):
-                            candidate = json.loads(barge_rec.Result()).get("text", "").strip()
-                        else:
-                            candidate = json.loads(barge_rec.PartialResult()).get("partial", "").strip()
-
-                        matched = matches_barge_in(candidate, self._barge_in_spoken_words)
-                        now_t = time.monotonic()
-                        if matched and (now_t - last_interrupt_at) >= 0.45:
-                            last_interrupt_at = now_t
-                            barge_rec.Reset()
-                            if on_interrupt:
-                                on_interrupt(matched)
-                        continue
+                    tts_words = self._barge_in_spoken_words if in_barge else set()
+                    tts_active = bool(tts_words)
 
                     if on_level:
                         on_level(min(1.0, rms_raw / 5200.0))
 
-                    gate_threshold = max(125.0, noise_floor * 1.85)
-                    is_voiced = rms_raw >= gate_threshold
-                    if not is_voiced:
-                        noise_floor = max(85.0, min(650.0, noise_floor * 0.94 + rms_raw * 0.06))
+                    # Slightly higher gate only while TTS speakers are actively outputting sound
+                    if tts_active and not mid_utterance_barge_in:
+                        gate_threshold = max(210.0, noise_floor * 2.05)
                     else:
+                        gate_threshold = max(125.0, noise_floor * 1.85)
+
+                    is_voiced = rms_raw >= gate_threshold
+                    if not is_voiced and not tts_active:
+                        noise_floor = max(85.0, min(650.0, noise_floor * 0.94 + rms_raw * 0.06))
+                    elif is_voiced:
                         voiced_frames += 1
-                        hangover_frames = 28  # ~1.4s trailing speech & endpointing window
+                        hangover_frames = 16  # ~0.8s tail for snappy turnaround after user stops talking
 
                     processed = agc.process(pcm_16k, voiced=is_voiced)
 
@@ -562,7 +573,6 @@ class SpeechToTextEngine:
                         if hangover_frames > 0:
                             hangover_frames -= 1
                         elif last_partial:
-                            # Help Kaldi finalize lingering partials smoothly after 1.4s silence
                             rec.AcceptWaveform(silence_flush_chunk)
 
                     if rec.AcceptWaveform(processed):
@@ -571,42 +581,94 @@ class SpeechToTextEngine:
                         last_partial = ""
                         if on_partial:
                             on_partial("")
-                        is_real_speech = (
-                            bool(text)
-                            and voiced_frames >= 2
-                            and text.lower() not in _NOISE_BLIP_WORDS
-                        )
+
+                        tokens = _meaningful_tokens(text)
+                        was_mid = mid_utterance_barge_in
+                        voiced_ok = voiced_frames >= 2
                         voiced_frames = 0
                         hangover_frames = 0
                         active_utterance = False
+                        mid_utterance_barge_in = False
                         pre_roll.clear()
-                        if is_real_speech:
-                            if on_final:
-                                on_final(text)
-                            if not self._continuous:
-                                self._stop_event.set()
-                                break
+
+                        if not text or not voiced_ok or not tokens:
+                            continue
+
+                        # 1. Explicit stop command -> halt previous work & stay idle/listening
+                        matched_stop = matches_barge_in(text, tts_words) if (in_barge or is_stop_command(text)) else None
+                        if matched_stop and is_stop_command(text) and (in_barge or not self._continuous or on_interrupt):
+                            now_t = time.monotonic()
+                            if (now_t - last_interrupt_at) >= 0.45:
+                                last_interrupt_at = now_t
+                                if in_barge or is_stop_command(text):
+                                    if on_interrupt:
+                                        on_interrupt(matched_stop)
+                                    continue
+
+                        # 2. Drop pure speaker bleed during TTS if user didn't break through with new speech
+                        if tts_active and not was_mid and is_tts_self_echo(text, tts_words):
+                            continue
+
+                        # 3. Full new utterance -> immediately cancels previous command & runs this one!
+                        if on_final:
+                            on_final(text)
+                        if not self._continuous:
+                            self._stop_event.set()
+                            break
                     else:
                         part = json.loads(rec.PartialResult()).get("partial", "").strip()
                         if part != last_partial:
                             last_partial = part
-                            if on_partial:
+                            if part:
+                                now_t = time.monotonic()
+                                # Instant stop on partial stop phrases while Rocket is busy/speaking
+                                matched_stop = matches_barge_in(part, tts_words) if in_barge else None
+                                if matched_stop and (now_t - last_interrupt_at) >= 0.45:
+                                    last_interrupt_at = now_t
+                                    mid_utterance_barge_in = False
+                                    rec.Reset()
+                                    last_partial = ""
+                                    voiced_frames = 0
+                                    hangover_frames = 0
+                                    active_utterance = False
+                                    pre_roll.clear()
+                                    if on_partial:
+                                        on_partial("")
+                                    if on_interrupt:
+                                        on_interrupt(matched_stop)
+                                    continue
+
+                                # Detect fresh user speech starting mid-AI/TTS -> silence old command NOW, keep recording new one!
+                                part_tokens = _meaningful_tokens(part)
+                                if in_barge and not mid_utterance_barge_in and len(part_tokens) >= 2:
+                                    if not (tts_active and is_tts_self_echo(part, tts_words)):
+                                        if (now_t - last_barge_speech_at) >= 0.60:
+                                            last_barge_speech_at = now_t
+                                            mid_utterance_barge_in = True
+                                            if on_barge_in_speech:
+                                                on_barge_in_speech(part)
+
+                            if on_partial and (not tts_active or mid_utterance_barge_in or not is_tts_self_echo(part, tts_words)):
                                 on_partial(part)
+
                         if not is_voiced and hangover_frames <= 0:
-                            if part and voiced_frames >= 2 and part.lower() not in _NOISE_BLIP_WORDS:
+                            if part and voiced_frames >= 2 and _meaningful_tokens(part):
                                 final_res = json.loads(rec.FinalResult()).get("text", "").strip()
                                 if on_partial:
                                     on_partial("")
-                                if final_res and final_res.lower() not in _NOISE_BLIP_WORDS and on_final:
-                                    on_final(final_res)
+                                if final_res and _meaningful_tokens(final_res):
+                                    if not (tts_active and not mid_utterance_barge_in and is_tts_self_echo(final_res, tts_words)):
+                                        if on_final:
+                                            on_final(final_res)
                             last_partial = ""
                             voiced_frames = 0
                             active_utterance = False
+                            mid_utterance_barge_in = False
                             pre_roll.clear()
 
                 if last_partial and voiced_frames >= 2:
                     final_res = json.loads(rec.FinalResult()).get("text", "").strip()
-                    if final_res and final_res.lower() not in _NOISE_BLIP_WORDS and on_final:
+                    if final_res and _meaningful_tokens(final_res) and on_final:
                         on_final(final_res)
 
         except Exception as exc:
