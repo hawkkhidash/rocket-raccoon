@@ -421,6 +421,17 @@ class RocketCoreAndToolsTest(unittest.TestCase):
         for i in range(1, len(clean_hist)):
             self.assertNotEqual(clean_hist[i]["role"], clean_hist[i - 1]["role"])
 
+        # Roast mode switches prompt & quips into maximum savagery, and SAPI Viseme map exists
+        from voice.text_to_speech import _VISEME_MAP
+
+        self.assertEqual(_VISEME_MAP[0][0], 0.0)
+        self.assertGreater(_VISEME_MAP[2][0], 0.9)
+        self.personality.set_roast_mode(True)
+        self.assertIn("ROAST MODE ENGAGED", self.personality.build_system_prompt())
+        roast_quip = self.personality.format_tool_quip("open_folder", name="Downloads")
+        self.assertIn("Downloads", roast_quip)
+        self.personality.set_roast_mode(False)
+
 
 if __name__ == "__main__":
     unittest.main()

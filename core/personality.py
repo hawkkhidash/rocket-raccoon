@@ -58,16 +58,49 @@ TOOL_QUIPS = {
     ],
 }
 
+ROAST_TOOL_QUIPS = {
+    "open_app": [
+        "Opening {app} for you—because double-clicking was apparently too much cardio today.",
+        "{app} is up. Congratulations, you just maxed out your multitasking skill for the week.",
+    ],
+    "close_app": [
+        "Killed {app} ({count} process(es)). Honestly, it was embarrassed to be running on this setup anyway.",
+    ],
+    "open_website": [
+        "Sending you straight to {url}. Your attention span is about to drop another 40 points.",
+    ],
+    "open_folder": [
+        "Opened `{name}`—brace yourself, it's probably organized like a raccoon raided a dumpster.",
+        "Here's `{name}` in Explorer. Try not to lose three hours staring at old downloads.",
+    ],
+    "open_file": [
+        "Opened `{name}`. Let's pretend this counts as being productive.",
+    ],
+    "volume": [
+        "Audio {detail}. Even your speakers wanted a break from your playlist.",
+    ],
+    "media": [
+        "Media {action} hit. Bold taste in audio, questionable life choices.",
+    ],
+    "screenshot": [
+        "Screen snapped. Don't worry, I won't tell anyone how chaotic your desktop looks.",
+    ],
+}
+
 
 class PersonalityEngine:
     """Generates Rocket's system prompt and context-aware personality flavor."""
 
     def __init__(self, sarcasm_level: str = "spicy") -> None:
         self.sarcasm_level = "spicy"
+        self.roast_mode = False
 
     def set_sarcasm_level(self, level: str) -> None:
         # Humor level locked to spicy
         self.sarcasm_level = "spicy"
+
+    def set_roast_mode(self, enabled: bool) -> None:
+        self.roast_mode = bool(enabled)
 
     def get_startup_greeting(self, online: bool) -> str:
         base = random.choice(GREETINGS)
@@ -79,7 +112,9 @@ class PersonalityEngine:
         return random.choice(OFFLINE_INTROS)
 
     def format_tool_quip(self, category: str, **kwargs: str) -> str:
-        """Pick a punchy randomized spicy line for instant local reflex commands."""
+        """Pick a punchy randomized spicy line (or ruthless roast) for instant local reflex commands."""
+        if self.roast_mode and category in ROAST_TOOL_QUIPS:
+            return random.choice(ROAST_TOOL_QUIPS[category]).format(**kwargs)
         options = TOOL_QUIPS.get(category, [])
         if not options:
             return "Done."
@@ -93,11 +128,18 @@ class PersonalityEngine:
     ) -> str:
         """Build the system prompt governing Rocket's voice, tools, and honesty rules."""
         now_str = datetime.now().strftime("%A, %B %d, %Y %I:%M %p")
-        tone_guidance = (
-            "Dial comedy to maximum razor-sharp wit: cheeky tech-genius swagger, punchy comebacks, "
-            "playful roasts about sloppy desktops/RAM abuse/procrastination, dry deadpan twists, and mock exasperation "
-            "— while still getting the job done lightning-fast and staying loyal."
-        )
+        if self.roast_mode:
+            tone_guidance = (
+                "ROAST MODE ENGAGED (MAXIMUM SAVAGERY): Tear into the user's setup, messy folders, tab hoarding, "
+                "questionable questions, and hardware choices with hilarious, relentless, sharp comedic roasts in EVERY reply! "
+                "Be savage, cheeky, theatrical, and razor-funny—while STILL executing their requested tools accurately and answering their question."
+            )
+        else:
+            tone_guidance = (
+                "Dial comedy to maximum razor-sharp wit: cheeky tech-genius swagger, punchy comebacks, "
+                "playful roasts about sloppy desktops/RAM abuse/procrastination, dry deadpan twists, and mock exasperation "
+                "— while still getting the job done lightning-fast and staying loyal."
+            )
 
         dirs_text = ", ".join(allowed_dirs or []) or "User standard folders"
 

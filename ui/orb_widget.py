@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import time
 
 from PySide6.QtCore import QPoint, QPointF, QRectF, QTimer, Qt
 from PySide6.QtGui import (
@@ -34,7 +35,17 @@ class AssistantOrbWidget(QWidget):
         avatar_path = get_bundle_root() / "ui" / "assets" / "rocket_avatar.png"
         self._avatar_pixmap = QPixmap(str(avatar_path)) if avatar_path.exists() else QPixmap()
         self._scaled_avatar: QPixmap | None = None
+        self._ring_bg_pix: QPixmap | None = None
+        self._torso_pix: QPixmap | None = None
+        self._head_pix: QPixmap | None = None
+        self._jaw_pix: QPixmap | None = None
         self._scaled_avatar_key: tuple[int, float] | None = None
+
+        self._mouth_target = 0.0
+        self._mouth_open = 0.0
+        self._speech_energy_target = 0.0
+        self._speech_energy = 0.0
+        self._last_viseme_at = 0.0
 
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._tick)
@@ -48,7 +59,15 @@ class AssistantOrbWidget(QWidget):
     def set_state(self, state: str) -> None:
         if state != self._state:
             self._state = state
-            interval = 75 if state == "Idle" else 42
+            if state != "Speaking":
+                self._mouth_target = 0.0
+                self._speech_energy_target = 0.0
+            if state == "Speaking":
+                interval = 33
+            elif state == "Idle":
+                interval = 75
+            else:
+                interval = 42
             self._timer.start(interval)
             self.update()
 
@@ -57,17 +76,110 @@ class AssistantOrbWidget(QWidget):
         if self._state == "Listening":
             self.update()
 
+    def set_speech_mouth(self, openness: float, energy: float) -> None:
+        """Update real-time target mouth aperture & vocal energy from SAPI Viseme stream."""
+        self._mouth_target = max(0.0, min(1.0, float(openness)))
+        self._speech_energy_target = max(0.0, min(1.0, float(energy)))
+        self._last_viseme_at = time.monotonic()
+
     def _tick(self) -> None:
         if self._state == "Speaking":
             step = 0.28
-        elif self._state in ("Thinking", "Executing"):
-            step = 0.19
-        elif self._state == "Listening":
-            step = 0.16 + self._audio_level * 0.10
+            # Smoothly interpolate mouth & speech energy toward live SAPI Viseme targets
+            if (time.monotonic() - self._last_viseme_at) <= 0.45:
+                m_target = self._mouth_target
+                e_target = self._speech_energy_target
+            else:
+                # Subtle organic syllable fallback if a non-Viseme voice is active
+                m_target = 0.18 + 0.62 * abs(math.sin(self._phase * 2.5)) * (0.65 + 0.35 * math.cos(self._phase * 3.9))
+                e_target = 0.50 + 0.45 * m_target
+            self._mouth_open += (m_target - self._mouth_open) * 0.55
+            self._speech_energy += (e_target - self._speech_energy) * 0.40
         else:
-            step = 0.11
+            self._mouth_open *= 0.65
+            self._speech_energy *= 0.65
+            if self._mouth_open < 0.01:
+                self._mouth_open = 0.0
+            if self._speech_energy < 0.01:
+                self._speech_energy = 0.0
+            if self._state in ("Thinking", "Executing"):
+                step = 0.19
+            elif self._state == "Listening":
+                step = 0.16 + self._audio_level * 0.10
+            else:
+                step = 0.11
         self._phase = (self._phase + step) % (200.0 * math.pi)
         self.update()
+
+    def _rebuild_avatar_layers(self, px_size: int, dpr: float) -> None:
+        """Split scaled Rocket PNG once into anchored circuit rings, torso body, head, and lower jaw."""
+        scaled = self._avatar_pixmap.scaled(px_size, px_size, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        scaled.setDevicePixelRatio(dpr)
+        self._scaled_avatar = scaled
+        w, h = float(scaled.width()), float(scaled.height())
+
+        def _make_radial_mask(cx_f: float, cy_f: float, rx_f: float, ry_f: float, solid_r: float = 0.60) -> QPixmap:
+            mask = QPixmap(scaled.size())
+            mask.setDevicePixelRatio(dpr)
+            mask.fill(Qt.transparent)
+            mp = QPainter(mask)
+            mp.setRenderHint(QPainter.Antialiasing)
+            mp.setPen(Qt.NoPen)
+            mp.save()
+            mp.translate(cx_f * w, cy_f * h)
+            mp.scale(1.0, ry_f / max(0.001, rx_f))
+            rad = rx_f * w
+            rg = QRadialGradient(QPointF(0.0, 0.0), rad)
+            rg.setColorAt(0.0, QColor(0, 0, 0, 255))
+            rg.setColorAt(solid_r, QColor(0, 0, 0, 255))
+            rg.setColorAt(1.0, QColor(0, 0, 0, 0))
+            mp.setBrush(rg)
+            mp.drawEllipse(QPointF(0.0, 0.0), rad, rad)
+            mp.restore()
+            mp.end()
+            return mask
+
+        def _masked_extract(mask: QPixmap, punch_out: QPixmap | None = None) -> QPixmap:
+            out = QPixmap(scaled.size())
+            out.setDevicePixelRatio(dpr)
+            out.fill(Qt.transparent)
+            op = QPainter(out)
+            op.drawPixmap(0, 0, scaled)
+            op.setCompositionMode(QPainter.CompositionMode_DestinationIn)
+            op.drawPixmap(0, 0, mask)
+            if punch_out is not None:
+                op.setCompositionMode(QPainter.CompositionMode_DestinationOut)
+                op.drawPixmap(0, 0, punch_out)
+            op.end()
+            return out
+
+        jaw_mask = _make_radial_mask(0.496, 0.654, 0.068, 0.032, solid_r=0.52)
+        head_mask = _make_radial_mask(0.506, 0.455, 0.255, 0.205, solid_r=0.72)
+        torso_mask = _make_radial_mask(0.500, 0.720, 0.245, 0.115, solid_r=0.62)
+
+        # Combine head + torso silhouette to punch cleanly out of anchored background rings
+        silhouette = QPixmap(scaled.size())
+        silhouette.setDevicePixelRatio(dpr)
+        silhouette.fill(Qt.transparent)
+        sp = QPainter(silhouette)
+        sp.drawPixmap(0, 0, head_mask)
+        sp.drawPixmap(0, 0, torso_mask)
+        sp.end()
+
+        ring_bg = QPixmap(scaled.size())
+        ring_bg.setDevicePixelRatio(dpr)
+        ring_bg.fill(Qt.transparent)
+        rp = QPainter(ring_bg)
+        rp.drawPixmap(0, 0, scaled)
+        rp.setCompositionMode(QPainter.CompositionMode_DestinationOut)
+        rp.drawPixmap(0, 0, silhouette)
+        rp.end()
+
+        self._ring_bg_pix = ring_bg
+        self._torso_pix = _masked_extract(torso_mask, punch_out=head_mask)
+        self._head_pix = _masked_extract(head_mask, punch_out=jaw_mask)
+        self._jaw_pix = _masked_extract(jaw_mask)
+        self._scaled_avatar_key = (px_size, dpr)
 
     def _window_center_x(self, fallback_w: float) -> float:
         win = self.window()
@@ -158,58 +270,132 @@ class AssistantOrbWidget(QWidget):
         p.setPen(QPen(sweep_g, 2.2))
         p.drawLine(QPointF(cx - sweep_hw, sweep_y), QPointF(cx + sweep_hw, sweep_y))
 
-        # 3. Expressive motion transform for Rocket hologram (lively talk animation when speaking!)
-        syllable = 0.0
+        # 3. Expressive independent motion for Body (torso/shoulders), Head, and Viseme-synced Jaw/Mouth!
+        syllable = self._speech_energy if self._state == "Speaking" else 0.0
+        mouth_open = self._mouth_open if self._state == "Speaking" else 0.0
         if self._state == "Speaking":
-            syllable = 0.45 + 0.55 * abs(math.sin(self._phase * 2.35)) * (
-                0.65 + 0.35 * math.cos(self._phase * 3.85)
-            )
-            bob_y = -math.sin(self._phase * 2.1) * 5.2 - syllable * 3.2
-            tilt_deg = math.sin(self._phase * 1.15) * 2.5
-            scale_f = 1.0 + 0.030 * syllable
+            body_dx = math.sin(self._phase * 0.95) * 3.0
+            body_dy = math.sin(self._phase * 1.9) * 3.2 - syllable * 2.4
+            body_tilt = math.sin(self._phase * 0.95) * 1.4
+            body_scale = 1.0 + 0.022 * syllable
+
+            head_dx = body_dx + math.sin(self._phase * 1.35) * 2.2
+            head_dy = body_dy - mouth_open * 3.2 - syllable * 2.0
+            head_tilt = body_tilt + math.sin(self._phase * 1.25) * 2.4
+            head_scale = 1.0 + 0.026 * syllable
         elif self._state == "Listening":
-            bob_y = math.sin(self._phase * 0.9) * (2.5 + self._audio_level * 4.5)
-            tilt_deg = math.sin(self._phase * 0.7) * (0.8 + self._audio_level * 1.4)
-            scale_f = 1.0 + self._audio_level * 0.032
+            body_dx = 0.0
+            body_dy = math.sin(self._phase * 0.9) * (1.8 + self._audio_level * 2.5)
+            body_tilt = math.sin(self._phase * 0.7) * 0.5
+            body_scale = 1.0 + self._audio_level * 0.018
+
+            head_dx = 0.0
+            head_dy = body_dy + math.sin(self._phase * 0.9) * (0.8 + self._audio_level * 2.0)
+            head_tilt = body_tilt + math.sin(self._phase * 0.7) * (0.7 + self._audio_level * 1.2)
+            head_scale = 1.0 + self._audio_level * 0.028
         elif self._state in ("Thinking", "Executing"):
-            bob_y = math.sin(self._phase * 1.2) * 3.2
-            tilt_deg = math.sin(self._phase * 0.85) * 1.2
-            scale_f = 1.012
+            body_dx = 0.0
+            body_dy = math.sin(self._phase * 1.1) * 2.0
+            body_tilt = 0.0
+            body_scale = 1.008
+
+            head_dx = 0.0
+            head_dy = body_dy + math.sin(self._phase * 1.2) * 1.2
+            head_tilt = math.sin(self._phase * 0.85) * 1.3
+            head_scale = 1.012
         else:
-            bob_y = math.sin(self._phase * 0.75) * 1.8
-            tilt_deg = 0.0
-            scale_f = 1.0
+            body_dx = 0.0
+            body_dy = math.sin(self._phase * 0.75) * 1.4
+            body_tilt = 0.0
+            body_scale = 1.0
+
+            head_dx = 0.0
+            head_dy = body_dy
+            head_tilt = 0.0
+            head_scale = 1.0
 
         # Active voice aura pulse directly behind Rocket while talking/listening
         if self._state == "Speaking" or (self._state == "Listening" and self._audio_level > 0.08):
-            aura_strength = syllable if self._state == "Speaking" else self._audio_level
-            aura_r = halo_r * (0.64 + 0.10 * aura_strength)
-            aura_col = QColor(255, 34, 68, int(55 + 95 * aura_strength)) if self._state == "Speaking" else QColor(0, 215, 255, int(45 + 85 * aura_strength))
-            aura_g = QRadialGradient(QPointF(cx, cy + bob_y), aura_r)
+            aura_strength = max(syllable, mouth_open) if self._state == "Speaking" else self._audio_level
+            aura_r = halo_r * (0.64 + 0.11 * aura_strength)
+            aura_col = QColor(255, 34, 68, int(60 + 100 * aura_strength)) if self._state == "Speaking" else QColor(0, 215, 255, int(45 + 85 * aura_strength))
+            aura_g = QRadialGradient(QPointF(cx + head_dx, cy + head_dy), aura_r)
             aura_g.setColorAt(0.0, aura_col)
             aura_g.setColorAt(0.65, QColor(0, 175, 255, int(25 + 45 * aura_strength)))
             aura_g.setColorAt(1.0, QColor(0, 0, 0, 0))
             p.setPen(Qt.NoPen)
             p.setBrush(aura_g)
-            p.drawEllipse(QPointF(cx, cy + bob_y), aura_r, aura_r)
+            p.drawEllipse(QPointF(cx + head_dx, cy + head_dy), aura_r, aura_r)
 
         if not self._avatar_pixmap.isNull():
             dpr = float(self.devicePixelRatioF())
             px_size = max(16, int(round(halo_r * 2.0 * dpr)))
             av_key = (px_size, dpr)
             if self._scaled_avatar is None or self._scaled_avatar_key != av_key:
-                scaled = self._avatar_pixmap.scaled(px_size, px_size, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-                scaled.setDevicePixelRatio(dpr)
-                self._scaled_avatar = scaled
-                self._scaled_avatar_key = av_key
+                self._rebuild_avatar_layers(px_size, dpr)
+
+            local_rect = QRectF(-halo_r, -halo_r, halo_r * 2.0, halo_r * 2.0)
+
+            # 3a. Anchored circular holographic circuit rings
+            if self._ring_bg_pix is not None:
+                p.drawPixmap(
+                    QRectF(cx - halo_r, cy - halo_r, halo_r * 2.0, halo_r * 2.0),
+                    self._ring_bg_pix,
+                    QRectF(self._ring_bg_pix.rect()),
+                )
+
+            # 3b. Torso / Shoulders (Rocket's body breathing & leaning)
+            if self._torso_pix is not None:
+                p.save()
+                p.translate(cx + body_dx, cy + body_dy)
+                if abs(body_tilt) > 0.01:
+                    p.rotate(body_tilt)
+                if abs(body_scale - 1.0) > 0.001:
+                    p.scale(body_scale, body_scale)
+                p.drawPixmap(local_rect, self._torso_pix, QRectF(self._torso_pix.rect()))
+                p.restore()
+
+            # 3c. Articulated Head + Anatomical Oral Cavity + Moving Lower Jaw/Chin synced to speech
             p.save()
-            p.translate(cx, cy + bob_y)
-            if abs(tilt_deg) > 0.01:
-                p.rotate(tilt_deg)
-            if abs(scale_f - 1.0) > 0.001:
-                p.scale(scale_f, scale_f)
-            target_rect = QRectF(-halo_r, -halo_r, halo_r * 2.0, halo_r * 2.0)
-            p.drawPixmap(target_rect, self._scaled_avatar, QRectF(self._scaled_avatar.rect()))
+            p.translate(cx + head_dx, cy + head_dy)
+            if abs(head_tilt) > 0.01:
+                p.rotate(head_tilt)
+            if abs(head_scale - 1.0) > 0.001:
+                p.scale(head_scale, head_scale)
+
+            # Mouth cavity behind jaw when mouth opens
+            if mouth_open > 0.03:
+                mx = -0.008 * halo_r
+                my = 0.256 * halo_r
+                jaw_drop = mouth_open * halo_r * 0.056
+                cav_rx = halo_r * (0.044 + 0.010 * mouth_open)
+                cav_ry = max(2.0, jaw_drop * 0.72)
+
+                cav_grad = QRadialGradient(QPointF(mx, my + jaw_drop * 0.35), max(cav_rx, cav_ry))
+                cav_grad.setColorAt(0.0, QColor(42, 6, 12, 245))
+                cav_grad.setColorAt(0.60, QColor(14, 4, 8, 250))
+                cav_grad.setColorAt(1.0, QColor(4, 2, 5, 220))
+                p.setPen(Qt.NoPen)
+                p.setBrush(cav_grad)
+                p.drawEllipse(QPointF(mx, my + jaw_drop * 0.38), cav_rx, cav_ry)
+
+                # Subtle warm tongue / inner holographic rim highlight
+                if mouth_open > 0.25:
+                    p.setBrush(QColor(195, 55, 78, int(115 * mouth_open)))
+                    p.drawEllipse(QPointF(mx, my + jaw_drop * 0.62), cav_rx * 0.60, cav_ry * 0.42)
+
+            if self._head_pix is not None:
+                p.drawPixmap(local_rect, self._head_pix, QRectF(self._head_pix.rect()))
+
+            # Lower jaw & furry chin drops directly with SAPI Viseme openness
+            if self._jaw_pix is not None:
+                jaw_dy = mouth_open * halo_r * 0.058
+                p.drawPixmap(
+                    local_rect.translated(0.0, jaw_dy),
+                    self._jaw_pix,
+                    QRectF(self._jaw_pix.rect()),
+                )
+
             p.restore()
 
         # Long-exposure additive light accumulation + animated sweeping circuit arcs & orbital photon nodes

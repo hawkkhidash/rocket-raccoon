@@ -53,6 +53,7 @@ class _VoiceBridge(QObject):
     final_text = Signal(str)
     interrupt_requested = Signal(str)
     barge_in_speech = Signal(str)
+    speech_mouth = Signal(float, float)
     audio_level = Signal(float)
     stt_error = Signal(str)
     stt_stopped = Signal()
@@ -343,6 +344,7 @@ class RocketMainWindow(QMainWindow):
 
         self._drag_pos: QPoint | None = None
         self._worker: _AIWorker | None = None
+        self._detached_workers: list[_AIWorker] = []
         self._health_worker: _StartupHealthWorker | None = None
 
         self.setWindowTitle("ROCKET RACCOON — G.O.A.T Desktop AI")
@@ -507,9 +509,12 @@ class RocketMainWindow(QMainWindow):
             s_lay.addWidget(btn)
             self._nav_buttons.append(btn)
 
-        roast_btn = GoatNavButton("Roast", "roast", is_roast=True)
-        roast_btn.clicked.connect(self._trigger_roast_mode)
-        s_lay.addWidget(roast_btn)
+        self._roast_mode = False
+        self.roast_btn = GoatNavButton("Roast", "roast", is_roast=True)
+        self.roast_btn.setProperty("active", "false")
+        self.roast_btn.setToolTip("Toggle Roast Mode (Blue = Off, Red = Active Roasting)")
+        self.roast_btn.clicked.connect(self._trigger_roast_mode)
+        s_lay.addWidget(self.roast_btn)
         sidebar_col.addWidget(sidebar)
         sidebar_col.addStretch(1)
         body.addLayout(sidebar_col)
@@ -663,12 +668,19 @@ class RocketMainWindow(QMainWindow):
         )
         self.wake_listener.set_paused(self.stt.is_listening)
 
+    def _cleanup_worker(self, worker: _AIWorker) -> None:
+        if worker in self._detached_workers:
+            self._detached_workers.remove(worker)
+        worker.deleteLater()
+
     @Slot()
     def _interrupt_rocket(self, reason: str = "", suppress_cooldown: bool = False) -> None:
         """Immediately halt TTS speech and cancel any active AI turn on voice/button/Esc stop."""
         was_active = False
         if self._worker is not None and not self._worker.cancelled:
             self._worker.cancel()
+            if self._worker.isRunning():
+                self._detached_workers.append(self._worker)
             self._worker = None
             was_active = True
         if self.tts.is_speaking or self.tts.current_spoken_text:
@@ -701,6 +713,7 @@ class RocketMainWindow(QMainWindow):
 
         if worker_busy and self._worker is not None:
             self._worker.cancel()
+            self._detached_workers.append(self._worker)
             self._worker = None
 
         self._switch_page(0)
@@ -714,7 +727,7 @@ class RocketMainWindow(QMainWindow):
         self._sync_voice_gate()
         worker.status_update.connect(lambda s, w=worker: self._on_worker_status(w, s))
         worker.finished_response.connect(lambda resp, w=worker: self._on_ai_response(w, resp))
-        worker.finished.connect(worker.deleteLater)
+        worker.finished.connect(lambda w=worker: self._cleanup_worker(w))
         worker.start()
 
     def _on_worker_status(self, worker: _AIWorker, status: str) -> None:
@@ -722,9 +735,25 @@ class RocketMainWindow(QMainWindow):
             self.home_view.set_status("Executing", status)
 
     def _trigger_roast_mode(self) -> None:
-        self._send_user_message(
-            "Check my CPU, RAM, and running apps, then give me a ruthless, hilarious spicy roast about my PC setup and habits."
-        )
+        self._roast_mode = not self._roast_mode
+        self.personality.set_roast_mode(self._roast_mode)
+        self.roast_btn.setProperty("active", "true" if self._roast_mode else "false")
+        self.roast_btn.update()
+
+        if self._roast_mode:
+            # Automatically engage continuous listening so user can talk while Rocket roasts them
+            if not self.stt.is_listening and self.stt.is_model_available():
+                self._toggle_mic_listening()
+            self._send_user_message(
+                "Roast mode just got turned on! Check my CPU, RAM, and running apps right now, "
+                "roast the hell out of me and my PC setup, and dare me to ask my next question."
+            )
+        else:
+            self._interrupt_rocket("roast_off")
+            self.home_view.append_message(
+                "assistant",
+                "Roast mode disengaged. You survived—barely. Back to regular spicy genius mode.",
+            )
 
     def _trigger_game_mode(self) -> None:
         self._send_user_message(
@@ -781,8 +810,10 @@ class RocketMainWindow(QMainWindow):
 
     def _wire_voice_signals(self) -> None:
         self.tts.set_speaking_callback(lambda sp: self.voice_bridge.speaking_changed.emit(sp))
+        self.tts.set_mouth_callback(lambda op, en: self.voice_bridge.speech_mouth.emit(op, en))
 
         self.voice_bridge.speaking_changed.connect(self._on_speaking_changed)
+        self.voice_bridge.speech_mouth.connect(self.home_view.orb.set_speech_mouth)
         self.voice_bridge.partial_text.connect(self._on_partial_voice_text)
         self.voice_bridge.final_text.connect(self._on_voice_final)
         self.voice_bridge.interrupt_requested.connect(self._on_voice_interrupt)
@@ -911,6 +942,14 @@ class RocketMainWindow(QMainWindow):
         self.wake_listener.stop()
         self.stt.stop_listening()
         self.tts.shutdown()
+        if self._worker is not None:
+            self._worker.cancel()
+            if self._worker.isRunning():
+                self._worker.wait(1500)
+        for dw in list(self._detached_workers):
+            dw.cancel()
+            if dw.isRunning():
+                dw.wait(1500)
         if self._health_worker and self._health_worker.isRunning():
             self._health_worker.wait(1000)
         self.memory.close()

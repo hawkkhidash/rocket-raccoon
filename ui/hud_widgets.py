@@ -193,7 +193,22 @@ class GoatNavButton(QPushButton):
             ]
         )
 
-        if is_active:
+        if is_active and self._is_roast:
+            # Engaged Roast Mode: fiery red active highlight
+            fill_grad = QLinearGradient(0, 0, w, 0)
+            fill_grad.setColorAt(0.0, QColor(255, 24, 52, 165))
+            fill_grad.setColorAt(0.55, QColor(180, 12, 34, 185))
+            fill_grad.setColorAt(1.0, QColor(255, 16, 40, 210))
+            p.setPen(Qt.NoPen)
+            p.setBrush(fill_grad)
+            p.drawPolygon(poly)
+
+            p.setBrush(Qt.NoBrush)
+            p.setPen(QPen(QColor(255, 42, 72, 95), 5.0))
+            p.drawPolygon(poly)
+            p.setPen(QPen(QColor("#FF203C"), 2.0))
+            p.drawPolygon(poly)
+        elif is_active:
             # Exact horizontal cyan-left to crimson-right gradient capsule fill + border!
             fill_grad = QLinearGradient(0, 0, w, 0)
             fill_grad.setColorAt(0.0, QColor(0, 210, 255, 78))
@@ -215,19 +230,19 @@ class GoatNavButton(QPushButton):
             p.setPen(QPen(border_grad, 1.9))
             p.drawPolygon(poly)
         elif self._is_roast:
-            # Exact fading crimson border + subtle dark crimson glow on bottom/left
+            # Default unpressed Roast button: cool electric blue fading border
             fill_grad = QLinearGradient(0, 0, w, h)
-            fill_grad.setColorAt(0.0, QColor(255, 24, 48, 45 if self._hovered else 22))
-            fill_grad.setColorAt(0.75, QColor(255, 16, 40, 60 if self._hovered else 32))
-            fill_grad.setColorAt(1.0, QColor(255, 16, 40, 5))
+            fill_grad.setColorAt(0.0, QColor(0, 195, 255, 48 if self._hovered else 24))
+            fill_grad.setColorAt(0.75, QColor(0, 145, 255, 62 if self._hovered else 34))
+            fill_grad.setColorAt(1.0, QColor(0, 145, 255, 8))
             p.setPen(Qt.NoPen)
             p.setBrush(fill_grad)
             p.drawPolygon(poly)
 
             border_grad = QLinearGradient(0, 0, w, 0)
-            border_grad.setColorAt(0.0, QColor(255, 50, 72, 180 if self._hovered else 115))
-            border_grad.setColorAt(0.65, QColor(255, 36, 58, 120 if self._hovered else 65))
-            border_grad.setColorAt(1.0, QColor(255, 36, 58, 10))
+            border_grad.setColorAt(0.0, QColor(0, 235, 255, 195 if self._hovered else 130))
+            border_grad.setColorAt(0.65, QColor(0, 180, 255, 130 if self._hovered else 72))
+            border_grad.setColorAt(1.0, QColor(0, 180, 255, 12))
             p.setBrush(Qt.NoBrush)
             p.setPen(QPen(border_grad, 1.4))
             p.drawPolygon(poly)
@@ -236,8 +251,11 @@ class GoatNavButton(QPushButton):
             p.setBrush(QColor(0, 229, 255, 24))
             p.drawPolygon(poly)
 
-        # Draw crisp icon on the left
-        icon_col = "#FF3A4E" if self._is_roast else "#00F0FF"
+        # Draw crisp icon on the left (blue by default for Roast; red when Roast is active/pressed)
+        if self._is_roast:
+            icon_col = "#FF3A4E" if is_active else "#00F0FF"
+        else:
+            icon_col = "#00F0FF"
         ico = make_hud_icon(self._icon_kind, icon_col, 24)
         pm = ico.pixmap(24, 24)
         p.drawPixmap(16, int((h - 24) / 2), pm)
@@ -537,9 +555,12 @@ def make_hud_icon(kind: str, color_hex: str = "#00F0FF", size: int = 24) -> QIco
             p.drawEllipse(QPointF(s * knob_x, s * y), s * 0.08, s * 0.08)
             p.setBrush(Qt.NoBrush)
     elif kind == "roast":
-        # Clean glowing crimson flame outline (matching close-up Roast icon)
-        p.setPen(QPen(QColor("#FF3044"), 2.0, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-        p.setBrush(QColor(255, 36, 56, 35))
+        # Glowing flame outline using active theme color (blue by default, red when pressed)
+        c = QColor(color_hex)
+        fill_c = QColor(c)
+        fill_c.setAlpha(42)
+        p.setPen(QPen(c, 2.0, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.setBrush(fill_c)
         flame = QPainterPath()
         flame.moveTo(s * 0.50, s * 0.14)
         flame.cubicTo(s * 0.80, s * 0.40, s * 0.82, s * 0.72, s * 0.50, s * 0.86)

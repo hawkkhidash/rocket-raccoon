@@ -58,6 +58,23 @@ class RocketUISmokeTest(unittest.TestCase):
 
             self.assertEqual(win.stack.count(), 6)
             self.assertEqual(win.online_badge.text(), "● OFFLINE (LOCAL)")
+
+            # Roast button defaults to blue (active=false), turns red (active=true) when engaged
+            self.assertEqual(str(win.roast_btn.property("active")), "false")
+            self.assertFalse(personality.roast_mode)
+            win.home_view.orb.set_state("Speaking")
+            win.home_view.orb.set_speech_mouth(0.88, 0.95)
+            for _ in range(5):
+                win.home_view.orb._tick()
+            self.assertGreater(win.home_view.orb._mouth_open, 0.45)
+
+            win._trigger_roast_mode()
+            self.assertEqual(str(win.roast_btn.property("active")), "true")
+            self.assertTrue(personality.roast_mode)
+            win._trigger_roast_mode()
+            self.assertEqual(str(win.roast_btn.property("active")), "false")
+            self.assertFalse(personality.roast_mode)
+
             win.close()
             app.processEvents()
         finally:
