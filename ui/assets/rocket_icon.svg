@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="g1" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#00D4FF"/>
+      <stop offset="100%" stop-color="#FF6B2B"/>
+    </linearGradient>
+  </defs>
+  <rect width="128" height="128" rx="28" fill="#12151E"/>
+  <circle cx="64" cy="64" r="50" fill="none" stroke="url(#g1)" stroke-width="5"/>
+  <!-- Stylized cyber raccoon ears & visor -->
+  <polygon points="28,50 40,22 54,40" fill="#2A3244" stroke="#FF6B2B" stroke-width="3"/>
+  <polygon points="100,50 88,22 74,40" fill="#2A3244" stroke="#FF6B2B" stroke-width="3"/>
+  <ellipse cx="64" cy="68" rx="34" ry="26" fill="#1B202D" stroke="#00D4FF" stroke-width="3"/>
+  <!-- Mask patches -->
+  <ellipse cx="48" cy="65" rx="12" ry="9" fill="#0E1016"/>
+  <ellipse cx="80" cy="65" rx="12" ry="9" fill="#0E1016"/>
+  <!-- Glowing eyes -->
+  <circle cx="49" cy="65" r="4.5" fill="#00D4FF"/>
+  <circle cx="79" cy="65" r="4.5" fill="#FF6B2B"/>
+  <!-- Nose -->
+  <polygon points="59,77 69,77 64,84" fill="#EDF2F7"/>
+</svg>

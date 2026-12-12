@@ -1,0 +1,71 @@
+"""Rocket Raccoon — Personal Desktop AI Assistant entry point."""
+
+from __future__ import annotations
+
+import ctypes
+import os
+import sys
+
+from PySide6.QtWidgets import QApplication
+
+from core.ai_engine import AIEngine
+from core.config import ConfigManager
+from core.conversation import ConversationManager
+from core.memory import MemoryStore
+from core.personality import PersonalityEngine
+from tools.registry import ToolRegistry
+from ui.main_window import RocketMainWindow
+from voice.speech_to_text import SpeechToTextEngine
+from voice.text_to_speech import TextToSpeechEngine
+from voice.wake_word import WakeWordListener
+
+
+def _set_windows_app_id() -> None:
+    if os.name == "nt":
+        try:
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
+                "RocketRaccoon.PersonalDesktopAssistant.1.0"
+            )
+        except Exception:
+            pass
+
+
+def main() -> int:
+    _set_windows_app_id()
+    app = QApplication(sys.argv)
+    app.setApplicationName("Rocket Raccoon")
+    app.setOrganizationName("RocketRaccoon")
+
+    config = ConfigManager()
+    memory = MemoryStore(config.db_path)
+    conversation = ConversationManager(memory, max_history=config.settings.max_history_messages)
+    personality = PersonalityEngine(sarcasm_level=config.settings.sarcasm_level)
+    tools = ToolRegistry(config, memory)
+    ai_engine = AIEngine(config, memory, conversation, personality, tools)
+
+    tts = TextToSpeechEngine()
+    tts.configure(
+        rate=config.settings.tts_rate,
+        volume=config.settings.tts_volume,
+        voice_id=config.settings.tts_voice_id,
+    )
+    stt = SpeechToTextEngine(config)
+    wake_listener = WakeWordListener(config, stt)
+
+    window = RocketMainWindow(
+        config=config,
+        memory=memory,
+        conversation=conversation,
+        personality=personality,
+        tools=tools,
+        ai_engine=ai_engine,
+        tts=tts,
+        stt=stt,
+        wake_listener=wake_listener,
+    )
+    window.show()
+    return app.exec()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

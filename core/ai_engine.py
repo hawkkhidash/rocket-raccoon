@@ -1,0 +1,807 @@
+"""Modular OpenAI-compatible AI engine with tool execution, vision analysis, and offline local fallback."""
+
+from __future__ import annotations
+
+import json
+import re
+import threading
+import time
+from dataclasses import dataclass, field
+from typing import Any, Callable
+
+from openai import APIConnectionError, APIStatusError, APITimeoutError, AuthenticationError, OpenAI
+
+from core.config import ConfigManager, PROVIDER_PRESETS
+from core.conversation import ConversationManager
+from core.memory import MemoryStore
+from core.personality import PersonalityEngine
+from tools.registry import ToolRegistry
+
+
+@dataclass
+class AIResponse:
+    """Result returned by AIEngine for a single user turn."""
+
+    text: str
+    used_tools: list[str] = field(default_factory=list)
+    online: bool = True
+    error: str = ""
+    screenshot_path: str = ""
+    cancelled: bool = False
+
+
+class AIEngine:
+    """Coordinates LLM inference, function calling, screen vision, and offline fallback."""
+
+    def __init__(
+        self,
+        config: ConfigManager,
+        memory: MemoryStore,
+        conversation: ConversationManager,
+        personality: PersonalityEngine,
+        tools: ToolRegistry,
+    ) -> None:
+        self.config = config
+        self.memory = memory
+        self.conversation = conversation
+        self.personality = personality
+        self.tools = tools
+        self.last_connection_ok: bool = config.has_api_credentials()
+        self.last_status_message: str = (
+            "Ready" if self.last_connection_ok else "Offline (API key not configured)"
+        )
+        self._client_cache_key: tuple[str, str, str, float] | None = None
+        self._client_instance: OpenAI | None = None
+        self._supports_reasoning_hint: dict[str, bool] = {}
+
+    def _resolve_vision_model(self) -> str | None:
+        """Return the vision model: explicit override, else a vision-capable model from the provider preset."""
+        override = self.config.settings.vision_model.strip()
+        if override:
+            return override
+        preset = PROVIDER_PRESETS.get(self.config.settings.api_provider, {})
+        for model in preset.get("vision_models", []):
+            if model in preset.get("models", []):
+                return model
+        return None
+
+    def _create_chat_completion(self, client: OpenAI, **kwargs: Any) -> Any:
+        """Create a completion with transient retry/backoff and Gemini model-retirement 404 recovery."""
+        max_attempts = 3
+        last_exc: Exception | None = None
+        for attempt in range(max_attempts):
+            try:
+                return client.chat.completions.create(**kwargs)
+            except (APIConnectionError, APITimeoutError) as exc:
+                last_exc = exc
+                if attempt < max_attempts - 1:
+                    time.sleep(0.25 * (attempt + 1))
+                    continue
+                raise
+            except APIStatusError as exc:
+                code = getattr(exc, "status_code", None)
+                body = getattr(exc, "body", None)
+                if isinstance(body, list) and body:
+                    body = body[0]
+                if isinstance(body, dict):
+                    error = body.get("error") if isinstance(body.get("error"), dict) else body
+                    message = str(error.get("message", ""))
+                    err_code = str(error.get("code", "") or error.get("type", "") or "")
+                else:
+                    message = str(exc)
+                    err_code = ""
+
+                low = (message + " " + err_code).lower()
+                # If provider/model doesn't accept reasoning_effort, remember and retry cleanly without it
+                if code == 400 and "reasoning_effort" in kwargs and "reasoning" in low:
+                    hint_key = f"{self.config.settings.api_provider}:{kwargs.get('model', '')}"
+                    self._supports_reasoning_hint[hint_key] = False
+                    kwargs.pop("reasoning_effort", None)
+                    return client.chat.completions.create(**kwargs)
+
+                # Transient server errors or RPM rate limit (never retry billing/quota exhaustion)
+                is_quota = any(k in low for k in ("insufficient_quota", "quota", "billing", "credit"))
+                if code in (500, 502, 503, 504) or (code == 429 and not is_quota):
+                    last_exc = exc
+                    if attempt < max_attempts - 1:
+                        time.sleep(0.35 * (attempt + 1))
+                        continue
+                    raise
+
+                # Recover once from Gemini's model-retirement 404 guidance
+                if self.config.settings.api_provider == "gemini" and code == 404:
+                    match = re.search(r"(?:use|using)\s+models/([A-Za-z0-9._-]+)", message, re.IGNORECASE)
+                    if match:
+                        replacement_model = match.group(1)
+                        old_model = str(kwargs.get("model", ""))
+                        kwargs["model"] = replacement_model
+                        if old_model == self.config.settings.model:
+                            self.config.settings.model = replacement_model
+                        elif old_model == self.config.settings.vision_model:
+                            self.config.settings.vision_model = replacement_model
+                        self.config.save_settings()
+                        self.config.logger.warning(
+                            "Gemini retired model %s; retrying with recommended model %s.",
+                            old_model,
+                            replacement_model,
+                        )
+                        return client.chat.completions.create(**kwargs)
+                raise
+        if last_exc is not None:
+            raise last_exc
+
+    def _build_client(self) -> OpenAI:
+        api_key = self.config.get_api_key() or "ollama-local-key"
+        base_url = self.config.get_effective_base_url()
+        timeout_s = min(20.0, float(self.config.settings.api_timeout_seconds))
+        key = (self.config.settings.api_provider, base_url, api_key, timeout_s)
+        if self._client_instance is None or self._client_cache_key != key:
+            self._client_instance = OpenAI(
+                api_key=api_key,
+                base_url=base_url,
+                timeout=timeout_s,
+                max_retries=0,
+            )
+            self._client_cache_key = key
+        return self._client_instance
+
+    @staticmethod
+    def _format_api_error(exc: Exception) -> str:
+        """Turn OpenAI-compatible SDK exceptions into clear, actionable messages."""
+        if isinstance(exc, AuthenticationError):
+            return "API authentication failed (HTTP 401). Check your API key in Settings."
+        if isinstance(exc, APIStatusError):
+            code = getattr(exc, "status_code", "?")
+            body = getattr(exc, "body", None)
+            err_msg = ""
+            err_code = ""
+            if isinstance(body, list) and body:
+                body = body[0]
+            if isinstance(body, dict):
+                err_obj = body.get("error") if isinstance(body.get("error"), dict) else body
+                err_msg = str(err_obj.get("message", "") or "")
+                err_code = str(err_obj.get("code", "") or err_obj.get("type", "") or "")
+            if not err_msg:
+                err_msg = str(exc)
+
+            low = (err_msg + " " + err_code).lower()
+            if code == 429 and ("insufficient_quota" in low or "quota" in low or "billing" in low or "credit" in low):
+                return (
+                    "HTTP 429 — API quota/credits exhausted. Check your provider billing/credits "
+                    "(or switch Provider in Settings to Google Gemini, Groq, OpenRouter, or Ollama)."
+                )
+            if code == 429:
+                return f"HTTP 429 — Rate limit reached ({err_msg[:140]})."
+            if code == 404:
+                return f"HTTP 404 — Model or endpoint not found ({err_msg[:140]})."
+            return f"API HTTP {code}: {err_msg[:180]}"
+        return str(exc)[:180]
+
+    def check_connection(self) -> tuple[bool, str]:
+        """Verify both credentials and actual chat-completion quota/model access."""
+        if not self.config.has_api_credentials():
+            self.last_connection_ok = False
+            self.last_status_message = "No API key configured"
+            return False, self.last_status_message
+        try:
+            client = self._build_client()
+            self._create_chat_completion(
+                client,
+                model=self.config.settings.model,
+                messages=[{"role": "user", "content": "ping"}],
+                max_tokens=16,
+            )
+            self.last_connection_ok = True
+            self.last_status_message = f"Connected ({self.config.settings.model})"
+            return True, self.last_status_message
+        except Exception as exc:
+            friendly = self._format_api_error(exc)
+            self.last_connection_ok = False
+            self.last_status_message = friendly
+            self.config.logger.warning("AI connection check failed: %s", friendly)
+            return False, friendly
+
+    def process_message(
+        self,
+        user_text: str,
+        status_callback: Callable[[str], None] | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> AIResponse:
+        """Process a user prompt via cloud LLM + tools, or fall back to local command brain."""
+        cleaned = (user_text or "").strip()
+        if not cleaned:
+            return AIResponse(text="Say something first, boss. I'm good, not psychic.", online=self.last_connection_ok)
+
+        self.conversation.append_user_message(cleaned)
+
+        has_creds = self.config.has_api_credentials()
+        fast_resp = self._try_fast_local_command(cleaned, status_callback=status_callback, online=has_creds)
+        if fast_resp is not None:
+            if not (cancel_event and cancel_event.is_set()):
+                self.conversation.append_assistant_message(fast_resp.text)
+            return fast_resp
+
+        if not has_creds:
+            self.last_connection_ok = False
+            self.last_status_message = "Offline (API key missing)"
+            resp = self._local_fallback(cleaned, reason="No API key configured")
+            if not (cancel_event and cancel_event.is_set()):
+                self.conversation.append_assistant_message(resp.text)
+            return resp
+
+        try:
+            resp = self._run_llm_loop(cleaned, status_callback=status_callback, cancel_event=cancel_event)
+            self.last_connection_ok = True
+            self.last_status_message = f"Online ({self.config.settings.model})"
+            if not resp.cancelled and not (cancel_event and cancel_event.is_set()):
+                self.conversation.append_assistant_message(resp.text)
+            return resp
+        except (AuthenticationError, APIStatusError) as exc:
+            friendly = self._format_api_error(exc)
+            self.last_connection_ok = False
+            self.last_status_message = friendly
+            self.config.logger.warning("AI API error: %s", friendly)
+            fallback = self._local_fallback(cleaned, reason=friendly)
+            self.conversation.append_assistant_message(fallback.text)
+            return fallback
+        except (APIConnectionError, APITimeoutError) as exc:
+            self.last_connection_ok = False
+            self.last_status_message = f"Unreachable ({type(exc).__name__})"
+            self.config.logger.warning("AI connection error: %s", exc)
+            fallback = self._local_fallback(cleaned, reason=f"Cloud AI unreachable ({type(exc).__name__})")
+            self.conversation.append_assistant_message(fallback.text)
+            return fallback
+        except Exception as exc:
+            self.last_connection_ok = False
+            self.last_status_message = f"Error: {str(exc)[:80]}"
+            self.config.logger.exception("Unexpected AI engine failure: %s", exc)
+            fallback = self._local_fallback(cleaned, reason=str(exc))
+            self.conversation.append_assistant_message(fallback.text)
+            return fallback
+
+    def analyze_screen(self, question: str = "What is on my screen right now?") -> AIResponse:
+        """Capture an authorized screenshot and analyze it with a vision-capable model."""
+        shot = self.tools.screenshot.capture(bypass_confirm=True)
+        if not shot.get("ok"):
+            return AIResponse(
+                text=f"Couldn't grab your screen: {shot.get('error', 'cancelled')}",
+                online=self.last_connection_ok,
+                error=shot.get("error", ""),
+            )
+
+        shot_path = shot["path"]
+        self.conversation.append_user_message(f"[Screen Look] {question}")
+
+        if not self.config.has_api_credentials():
+            msg = (
+                f"I captured your screen and saved it to `{shot_path}`, "
+                "but my cloud vision brain is offline (no API key configured). Configure an API key in Settings so I can read what's on it."
+            )
+            self.conversation.append_assistant_message(msg)
+            return AIResponse(text=msg, used_tools=["capture_screenshot"], online=False, screenshot_path=shot_path)
+
+        try:
+            data_uri = self.tools.screenshot.encode_image_for_vision(shot_path)
+            vision_model = self._resolve_vision_model()
+            if not vision_model:
+                msg = (
+                    f"I captured your screen and saved it to `{shot_path}`, "
+                    "but no vision-capable model is configured for your selected provider. "
+                    "Pick a vision model in Settings (e.g., gpt-4o-mini, gpt-4o, gemini-2.5-flash, or llava)."
+                )
+                self.conversation.append_assistant_message(msg)
+                return AIResponse(
+                    text=msg,
+                    used_tools=["capture_screenshot"],
+                    online=self.last_connection_ok,
+                    screenshot_path=shot_path,
+                )
+            client = self._build_client()
+            system_prompt = self.personality.build_system_prompt(
+                memories_summary=self.memory.format_memories_for_prompt(),
+                allowed_dirs=self.config.settings.allowed_directories,
+                extra_context="You are looking at an authorized screenshot of the user's Windows screen.",
+            )
+            completion = self._create_chat_completion(
+                client,
+                model=vision_model,
+                messages=[
+                    {"role": "system", "content": system_prompt},
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "text", "text": question},
+                            {"type": "image_url", "image_url": {"url": data_uri}},
+                        ],
+                    },
+                ],
+                max_tokens=700,
+            )
+            answer = completion.choices[0].message.content or "I saw the screen, though the model returned an empty reply."
+            self.last_connection_ok = True
+            self.conversation.append_assistant_message(answer)
+            return AIResponse(
+                text=answer,
+                used_tools=["capture_screenshot", "vision_analyze"],
+                online=True,
+                screenshot_path=shot_path,
+            )
+        except Exception as exc:
+            err_msg = (
+                f"Screenshot saved to `{shot_path}`, but vision analysis failed ({exc}). "
+                "Make sure your selected model supports image inputs (e.g., gpt-4o-mini or gpt-4o)."
+            )
+            self.conversation.append_assistant_message(err_msg)
+            return AIResponse(
+                text=err_msg,
+                used_tools=["capture_screenshot"],
+                online=False,
+                error=str(exc),
+                screenshot_path=shot_path,
+            )
+
+    def _run_llm_loop(
+        self,
+        user_text: str,
+        status_callback: Callable[[str], None] | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> AIResponse:
+        client = self._build_client()
+        self.personality.set_sarcasm_level(self.config.settings.sarcasm_level)
+        system_prompt = self.personality.build_system_prompt(
+            memories_summary=self.memory.format_memories_for_prompt(),
+            allowed_dirs=self.config.settings.allowed_directories,
+        )
+
+        messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
+        messages.extend(self.conversation.get_llm_history()[-12:])
+
+        tool_schemas = self.tools.get_openai_tools()
+        used_tools: list[str] = []
+        screenshot_to_analyze: str = ""
+        hint_key = f"{self.config.settings.api_provider}:{self.config.settings.model}"
+        extra_kwargs: dict[str, Any] = {}
+        if self._supports_reasoning_hint.get(hint_key, True) and self.config.settings.api_provider in ("gemini", "openai"):
+            extra_kwargs["reasoning_effort"] = "minimal"
+
+        for _round in range(6):
+            if cancel_event and cancel_event.is_set():
+                return AIResponse(text="", used_tools=used_tools, online=True, cancelled=True)
+            completion = self._create_chat_completion(
+                client,
+                model=self.config.settings.model,
+                messages=messages,
+                tools=tool_schemas,
+                tool_choice="auto",
+                temperature=0.75,
+                max_tokens=450,
+                **extra_kwargs,
+            )
+            if cancel_event and cancel_event.is_set():
+                return AIResponse(text="", used_tools=used_tools, online=True, cancelled=True)
+            msg = completion.choices[0].message
+            tool_calls = getattr(msg, "tool_calls", None) or []
+
+            if not tool_calls:
+                final_text = (msg.content or "").strip() or "Done."
+                return AIResponse(
+                    text=final_text,
+                    used_tools=used_tools,
+                    online=True,
+                    screenshot_path=screenshot_to_analyze,
+                )
+
+            # Record assistant tool-calling message preserving provider metadata (e.g. Gemini thought_signature)
+            raw_msg = msg.model_dump(exclude_none=True) if hasattr(msg, "model_dump") else {}
+            serialized_calls = []
+            for tc in tool_calls:
+                if hasattr(tc, "model_dump"):
+                    serialized_calls.append(tc.model_dump(exclude_none=True))
+                else:
+                    serialized_calls.append(
+                        {
+                            "id": tc.id,
+                            "type": "function",
+                            "function": {
+                                "name": tc.function.name,
+                                "arguments": tc.function.arguments,
+                            },
+                        }
+                    )
+            assistant_entry: dict[str, Any] = {
+                "role": "assistant",
+                "content": raw_msg.get("content", msg.content) or "",
+                "tool_calls": serialized_calls,
+            }
+            if "extra_content" in raw_msg:
+                assistant_entry["extra_content"] = raw_msg["extra_content"]
+            messages.append(assistant_entry)
+
+            for tc in tool_calls:
+                if cancel_event and cancel_event.is_set():
+                    return AIResponse(text="", used_tools=used_tools, online=True, cancelled=True)
+                fn_name = tc.function.name
+                used_tools.append(fn_name)
+                if status_callback:
+                    status_callback(f"Executing: {fn_name}")
+                result_dict, result_json = self.tools.execute_tool_json(fn_name, tc.function.arguments)
+                if fn_name == "capture_screenshot" and result_dict.get("ok") and result_dict.get("analyze_with_vision"):
+                    screenshot_to_analyze = result_dict.get("path", "")
+
+                messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": tc.id,
+                        "content": result_json,
+                    }
+                )
+
+            # If capture_screenshot requested vision inspection, inject image into next turn
+            if screenshot_to_analyze:
+                try:
+                    data_uri = self.tools.screenshot.encode_image_for_vision(screenshot_to_analyze)
+                    vision_model = self._resolve_vision_model()
+                    if not vision_model:
+                        return AIResponse(
+                            text=f"Screenshot saved at `{screenshot_to_analyze}`, though vision analysis is unavailable: no vision-capable model configured for provider `{self.config.settings.api_provider}`.",
+                            used_tools=used_tools,
+                            online=True,
+                            screenshot_path=screenshot_to_analyze,
+                        )
+                    vision_resp = self._create_chat_completion(
+                        client,
+                        model=vision_model,
+                        messages=[
+                            {"role": "system", "content": system_prompt},
+                            {
+                                "role": "user",
+                                "content": [
+                                    {"type": "text", "text": user_text},
+                                    {"type": "image_url", "image_url": {"url": data_uri}},
+                                ],
+                            },
+                        ],
+                        max_tokens=700,
+                    )
+                    text = (vision_resp.choices[0].message.content or "").strip()
+                    used_tools.append("vision_analyze")
+                    return AIResponse(
+                        text=text or "I grabbed the screen, though the vision model returned nothing.",
+                        used_tools=used_tools,
+                        online=True,
+                        screenshot_path=screenshot_to_analyze,
+                    )
+                except Exception as exc:
+                    return AIResponse(
+                        text=f"Screenshot saved at `{screenshot_to_analyze}`, though vision analysis failed: {exc}",
+                        used_tools=used_tools,
+                        online=True,
+                        error=str(exc),
+                        screenshot_path=screenshot_to_analyze,
+                    )
+
+        return AIResponse(
+            text="I hit my tool-step safety limit on that request. Want to break it into a smaller step?",
+            used_tools=used_tools,
+            online=True,
+        )
+
+    # --- Instant Local Fast-Path (<10ms zero-latency reflex actions) ----------------
+
+    def _try_fast_local_command(
+        self,
+        text: str,
+        status_callback: Callable[[str], None] | None = None,
+        online: bool = True,
+    ) -> AIResponse | None:
+        """Execute crisp unambiguous local Windows actions instantly without waiting on cloud LLM."""
+        low = text.lower().strip()
+        low_clean = re.sub(r"^(?:hey\s+rocket[,\s]*|rocket[,\s]*)", "", low).strip().rstrip(".!?")
+        if not low_clean or len(low_clean.split()) > 8:
+            return None
+        # Multi-step sentences still go to the full AI brain
+        if any(sep in low_clean for sep in (" and ", " then ", " because ", " why ", " how ")):
+            return None
+
+        # 1. Open app / website / Windows Settings
+        m_open = re.match(r"^(?:open|launch|start)\s+(.+)$", low_clean)
+        if m_open:
+            target = m_open.group(1).strip()
+            if "settings" in target:
+                if status_callback:
+                    status_callback("Opening Windows Settings")
+                res = self.tools.system.open_windows_settings(target.replace("settings", "").strip() or "main")
+                if res.get("ok"):
+                    return AIResponse(
+                        text=f"Windows Settings ({res['page']}) popped right open. Try not to break anything crucial.",
+                        used_tools=["open_windows_settings"],
+                        online=online,
+                    )
+            if "." in target and " " not in target:
+                if status_callback:
+                    status_callback(f"Opening {target}")
+                res = self.tools.apps.open_website(target)
+                if res.get("ok"):
+                    return AIResponse(
+                        text=self.personality.format_tool_quip("open_website", url=res["url"]),
+                        used_tools=["open_website"],
+                        online=online,
+                    )
+            if status_callback:
+                status_callback(f"Launching {target}")
+            res = self.tools.apps.open_app(target)
+            if res.get("ok"):
+                return AIResponse(
+                    text=self.personality.format_tool_quip("open_app", app=res["app"].title()),
+                    used_tools=["open_app"],
+                    online=online,
+                )
+            # If unknown alias locally, let cloud AI / app finder search smartly when online
+            if online:
+                return None
+
+        # 2. Close app
+        m_close = re.match(r"^(?:close|quit|kill|exit)\s+(.+)$", low_clean)
+        if m_close:
+            target = m_close.group(1).strip()
+            if status_callback:
+                status_callback(f"Closing {target}")
+            res = self.tools.apps.close_app(target)
+            if res.get("ok"):
+                return AIResponse(
+                    text=self.personality.format_tool_quip(
+                        "close_app", app=target, count=str(res["closed_count"])
+                    ),
+                    used_tools=["close_app"],
+                    online=online,
+                )
+
+        # 3. Instant Volume controls
+        if low_clean in ("mute", "mute volume", "mute audio", "unmute", "unmute volume", "unmute audio"):
+            act = "unmute" if "unmute" in low_clean else "mute"
+            res = self.tools.system.control_volume(act)
+            if res.get("ok"):
+                return AIResponse(
+                    text=self.personality.format_tool_quip("volume", detail=f"{act}d"),
+                    used_tools=["control_volume"],
+                    online=online,
+                )
+        if low_clean in ("volume up", "turn volume up", "louder", "increase volume"):
+            res = self.tools.system.control_volume("up", 10)
+            if res.get("ok"):
+                return AIResponse(
+                    text=self.personality.format_tool_quip("volume", detail=f"cranked to {res.get('volume_percent', '')}%"),
+                    used_tools=["control_volume"],
+                    online=online,
+                )
+        if low_clean in ("volume down", "turn volume down", "quieter", "lower volume", "decrease volume"):
+            res = self.tools.system.control_volume("down", 10)
+            if res.get("ok"):
+                return AIResponse(
+                    text=self.personality.format_tool_quip("volume", detail=f"dropped to {res.get('volume_percent', '')}%"),
+                    used_tools=["control_volume"],
+                    online=online,
+                )
+        m_vol = re.match(r"^(?:set\s+)?volume\s+(?:to\s+)?(\d{1,3})%?$", low_clean)
+        if m_vol:
+            lvl = int(m_vol.group(1))
+            res = self.tools.system.control_volume("set", lvl)
+            if res.get("ok"):
+                return AIResponse(
+                    text=self.personality.format_tool_quip("volume", detail=f"locked at {res.get('volume_percent', lvl)}%"),
+                    used_tools=["control_volume"],
+                    online=online,
+                )
+
+        # 4. Instant Media Playback controls
+        media_map = {
+            "play": "play_pause",
+            "pause": "play_pause",
+            "play music": "play_pause",
+            "pause music": "play_pause",
+            "resume music": "play_pause",
+            "next": "next",
+            "next song": "next",
+            "next track": "next",
+            "skip": "next",
+            "previous": "previous",
+            "previous song": "previous",
+            "previous track": "previous",
+        }
+        if low_clean in media_map:
+            act = media_map[low_clean]
+            res = self.tools.system.control_media(act)
+            if res.get("ok"):
+                return AIResponse(
+                    text=self.personality.format_tool_quip("media", action=act.replace("_", "/")),
+                    used_tools=["control_media"],
+                    online=online,
+                )
+
+        # 5. Instant Time / Date check
+        if low_clean in ("what time is it", "what's the time", "whats the time", "time", "current time"):
+            from datetime import datetime
+
+            now = datetime.now().strftime("%I:%M %p").lstrip("0")
+            return AIResponse(
+                text=f"It's {now}. Time keeps flying and you're still asking a raccoon to read a clock.",
+                online=online,
+            )
+        if low_clean in ("what day is it", "what's the date", "whats the date", "today's date", "date"):
+            from datetime import datetime
+
+            today = datetime.now().strftime("%A, %B %d, %Y")
+            return AIResponse(
+                text=f"It's {today}. Mark your calendar before you forget again.",
+                online=online,
+            )
+
+        # 6. Plain screenshot capture (vision "look at my screen" still goes to cloud vision AI)
+        if low_clean in ("take a screenshot", "take screenshot", "screenshot", "capture screen"):
+            res = self.tools.screenshot.capture()
+            if res.get("ok"):
+                return AIResponse(
+                    text=self.personality.format_tool_quip("screenshot") + f" Saved to `{res['path']}`.",
+                    used_tools=["capture_screenshot"],
+                    online=online,
+                    screenshot_path=res["path"],
+                )
+            return AIResponse(text=res.get("error", "Screenshot cancelled."), used_tools=["capture_screenshot"], online=online)
+
+        return None
+
+    # --- Offline / Local Reflex Fallback ------------------------------------------
+
+    def _local_fallback(self, text: str, reason: str) -> AIResponse:
+        """Handle core Windows, app, and file commands locally even when cloud AI is offline."""
+        low = text.lower().strip()
+        # Strip optional wake prefix
+        low_clean = re.sub(r"^(hey\s+rocket[,\s]*|rocket[,\s]*)", "", low).strip()
+
+        # 1. Open app / website
+        m_open = re.match(r"^(?:open|launch|start)\s+(.+)$", low_clean)
+        if m_open:
+            target = m_open.group(1).strip(" .!?")
+            if "settings" in target:
+                res = self.tools.system.open_windows_settings(target.replace("settings", "").strip() or "main")
+                if res.get("ok"):
+                    return AIResponse(text=f"Windows Settings ({res['page']}) coming up.", used_tools=["open_windows_settings"], online=False)
+            if "." in target and " " not in target:
+                res = self.tools.apps.open_website(target)
+                if res.get("ok"):
+                    return AIResponse(text=f"Opening `{res['url']}` in your browser.", used_tools=["open_website"], online=False)
+            res = self.tools.apps.open_app(target)
+            if res.get("ok"):
+                return AIResponse(
+                    text=f"{res['app'].title()} coming right up. Try not to open 47 tabs this time.",
+                    used_tools=["open_app"],
+                    online=False,
+                )
+            return AIResponse(
+                text=f"Couldn't launch `{target}` locally: {res.get('error', 'not found')}",
+                used_tools=["open_app"],
+                online=False,
+                error=res.get("error", ""),
+            )
+
+        # 2. Close app
+        m_close = re.match(r"^(?:close|quit|kill|exit)\s+(.+)$", low_clean)
+        if m_close:
+            target = m_close.group(1).strip(" .!?")
+            res = self.tools.apps.close_app(target)
+            if res.get("ok"):
+                return AIResponse(
+                    text=f"Shut down {res['closed_count']} process(es) for `{target}`. Clean sweep.",
+                    used_tools=["close_app"],
+                    online=False,
+                )
+            return AIResponse(text=res.get("error", "Could not close that app."), used_tools=["close_app"], online=False)
+
+        # 3. Storage / Disk space
+        if any(k in low_clean for k in ("storage", "disk space", "free space", "hard drive")):
+            res = self.tools.system.get_disk_space()
+            lines = [
+                f"- {d['drive']} {d['free_gb']} GB free of {d['total_gb']} GB ({d['used_percent']}% used)"
+                for d in res.get("drives", [])
+            ]
+            return AIResponse(
+                text="Storage readout:\n" + ("\n".join(lines) or "No drives found."),
+                used_tools=["get_disk_space"],
+                online=False,
+            )
+
+        # 4. CPU / RAM
+        if any(k in low_clean for k in ("cpu", "ram", "memory usage", "performance", "system info")):
+            res = self.tools.system.get_resource_usage()
+            return AIResponse(
+                text=(
+                    f"CPU is at {res['cpu_percent']}%, RAM at {res['ram_percent']}% "
+                    f"({res['ram_used_gb']} / {res['ram_total_gb']} GB)."
+                ),
+                used_tools=["get_resource_usage"],
+                online=False,
+            )
+
+        # 5. Battery
+        if "battery" in low_clean:
+            res = self.tools.system.get_battery_status()
+            if not res.get("has_battery"):
+                return AIResponse(text=res.get("message", "No battery detected."), used_tools=["get_battery_status"], online=False)
+            state = "plugged in" if res["power_plugged"] else res["time_remaining"]
+            return AIResponse(
+                text=f"Battery is at {res['percent']}% ({state}).",
+                used_tools=["get_battery_status"],
+                online=False,
+            )
+
+        # 6. Screenshot
+        if "screenshot" in low_clean or "capture screen" in low_clean or "look at my screen" in low_clean:
+            res = self.tools.screenshot.capture()
+            if res.get("ok"):
+                return AIResponse(
+                    text=f"Screenshot saved to `{res['path']}` ({res['width']}x{res['height']}). Cloud vision is offline ({reason}), so I saved it locally for you.",
+                    used_tools=["capture_screenshot"],
+                    online=False,
+                    screenshot_path=res["path"],
+                )
+            return AIResponse(text=res.get("error", "Screenshot failed."), used_tools=["capture_screenshot"], online=False)
+
+        # 7. Volume
+        if "mute" in low_clean:
+            act = "unmute" if "unmute" in low_clean else "mute"
+            self.tools.system.control_volume(act)
+            return AIResponse(text=f"Audio {act}d.", used_tools=["control_volume"], online=False)
+        m_vol = re.search(r"volume\s+(?:to\s+)?(\d{1,3})", low_clean)
+        if m_vol:
+            lvl = int(m_vol.group(1))
+            res = self.tools.system.control_volume("set", lvl)
+            return AIResponse(text=f"Volume set to {res.get('volume_percent', lvl)}%.", used_tools=["control_volume"], online=False)
+
+        # 8. Desktop / Downloads list
+        for folder in ("desktop", "downloads", "documents", "pictures"):
+            if f"files on my {folder}" in low_clean or f"list {folder}" in low_clean or f"what's in {folder}" in low_clean:
+                res = self.tools.files.list_directory(folder)
+                if res.get("ok"):
+                    preview = "\n".join(f"- {i['name']} ({i['size_human']})" for i in res["items"][:15])
+                    return AIResponse(
+                        text=f"Found {res['total_items']} item(s) in {folder.title()}:\n{preview}",
+                        used_tools=["list_directory"],
+                        online=False,
+                    )
+
+        # 9. Create folder
+        m_mkdir = re.match(r"create\s+(?:a\s+)?folder\s+(?:called|named)\s+(.+)$", low_clean)
+        if m_mkdir:
+            folder_name = m_mkdir.group(1).strip(" .!?\"'")
+            res = self.tools.files.create_folder(f"Desktop/{folder_name}")
+            if res.get("ok"):
+                return AIResponse(text=f"Created folder `{res['path']}`.", used_tools=["create_folder"], online=False)
+            return AIResponse(text=res.get("error", "Could not create folder."), used_tools=["create_folder"], online=False)
+
+        # 10. Web search
+        m_search = re.match(r"(?:search(?:\s+the\s+web)?\s+for|google)\s+(.+)$", low_clean)
+        if m_search:
+            q = m_search.group(1).strip()
+            res = self.tools.web.search(q, open_in_browser=True)
+            return AIResponse(text=f"Opened web search for `{q}` in your browser.", used_tools=["web_search"], online=False)
+
+        # 11. Casual greetings
+        if any(g in low_clean for g in ("good morning", "hello", "hi", "hey")):
+            return AIResponse(
+                text=(
+                    "Morning, boss. Cloud AI is currently offline "
+                    f"({reason}), so I'm running on local reflexes—ask me to open apps, check storage/CPU, or manage files."
+                ),
+                online=False,
+                error=reason,
+            )
+
+        return AIResponse(
+            text=(
+                f"My cloud AI brain is currently unavailable ({reason}).\n"
+                "Configure your API key in **Settings** for full conversation & reasoning. "
+                "Meanwhile, local commands like `open Chrome`, `how much free storage`, `CPU usage`, `take a screenshot`, and `list Desktop` still work!"
+            ),
+            online=False,
+            error=reason,
+        )

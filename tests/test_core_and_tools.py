@@ -1,0 +1,330 @@
+"""Automated tests for Rocket Raccoon core brain, memory, security permissions, and Windows tools."""
+
+from __future__ import annotations
+
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+
+from core.ai_engine import AIEngine
+from core.config import ConfigManager
+from core.conversation import ConversationManager
+from core.memory import MemoryStore, sanitize_for_memory
+from core.personality import PersonalityEngine
+from tools.permissions import ConfirmationRequest, PermissionErrorBlocked
+from tools.registry import ToolRegistry
+
+
+class RocketCoreAndToolsTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="rocket_test_"))
+        self.allowed_dir = self.tmp / "workspace"
+        self.allowed_dir.mkdir(parents=True, exist_ok=True)
+
+        self.config = ConfigManager(app_root=self.tmp / "app")
+        self.config.settings.allowed_directories = [str(self.allowed_dir)]
+        self.config.set_api_key("")
+        self.config.save_settings()
+
+        self.memory = MemoryStore(self.config.db_path)
+        self.conversation = ConversationManager(self.memory)
+        self.personality = PersonalityEngine()
+        self.tools = ToolRegistry(self.config, self.memory)
+        self.ai = AIEngine(self.config, self.memory, self.conversation, self.personality, self.tools)
+
+    def tearDown(self) -> None:
+        self.memory.close()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_dpapi_api_key_encryption_and_redaction(self) -> None:
+        secret = "sk-test-1234567890abcdef"
+        self.config.set_api_key(secret)
+        self.assertEqual(self.config.get_api_key(), secret)
+        # Ensure raw JSON settings never contain secret
+        self.assertNotIn(secret, self.config.settings_path.read_text(encoding="utf-8"))
+        # Ensure secrets file doesn't store plaintext
+        self.assertNotIn(secret, self.config.secrets_path.read_text(encoding="utf-8"))
+        # Ensure memory sanitizer redacts secrets
+        self.assertNotIn(secret, sanitize_for_memory(f"my key is {secret}"))
+
+    def test_memory_crud_and_conversations(self) -> None:
+        mid = self.memory.upsert_memory("editor", "VS Code", category="preference")
+        items = self.memory.list_memories("preference")
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["value"], "VS Code")
+
+        self.memory.update_memory(mid, "editor", "Cursor", "preference")
+        self.assertEqual(self.memory.list_memories("preference")[0]["value"], "Cursor")
+
+        self.memory.delete_memory(mid)
+        self.assertEqual(self.memory.list_memories("preference"), [])
+
+        cid = self.conversation.start_new_conversation("Test Chat")
+        self.conversation.append_user_message("Hello Rocket")
+        self.conversation.append_assistant_message("Hey boss.")
+        msgs = self.memory.get_messages(cid)
+        self.assertEqual(len(msgs), 2)
+
+    def test_security_blocks_system_and_traversal_paths(self) -> None:
+        with self.assertRaises(PermissionErrorBlocked):
+            self.tools.guard.resolve_user_path(r"C:\Windows\System32\cmd.exe")
+
+        with self.assertRaises(PermissionErrorBlocked):
+            self.tools.guard.resolve_user_path(str(self.allowed_dir / ".." / "outside.txt"))
+
+        outside_res = self.tools.files.list_directory(r"C:\Windows")
+        self.assertFalse(outside_res["ok"])
+
+    def test_file_operations_and_confirmations(self) -> None:
+        # Auto-approve confirmations in test guard
+        approved_requests: list[ConfirmationRequest] = []
+
+        def approve_cb(req: ConfirmationRequest) -> bool:
+            approved_requests.append(req)
+            return True
+
+        self.tools.guard.set_confirm_callback(approve_cb)
+
+        folder = self.allowed_dir / "Projects"
+        res = self.tools.files.create_folder(str(folder))
+        self.assertTrue(res["ok"])
+        self.assertTrue(folder.exists())
+
+        f1 = folder / "notes.txt"
+        res = self.tools.files.create_text_file(str(f1), "Rocket telemetry alpha")
+        self.assertTrue(res["ok"])
+
+        # Overwrite should trigger confirmation
+        res_ow = self.tools.files.create_text_file(str(f1), "Updated notes")
+        self.assertTrue(res_ow["ok"])
+        self.assertTrue(any(r.action == "overwrite_file" for r in approved_requests))
+
+        # Read document
+        read_res = self.tools.files.read_document(str(f1))
+        self.assertTrue(read_res["ok"])
+        self.assertIn("Updated notes", read_res["content"])
+
+        # Rename file
+        ren_res = self.tools.files.rename_file(str(f1), "final_notes")
+        self.assertTrue(ren_res["ok"])
+        f2 = folder / "final_notes.txt"
+        self.assertTrue(f2.exists())
+
+        # Duplicate detection
+        dup_copy = folder / "final_notes_copy.txt"
+        copy_res = self.tools.files.copy_file(str(f2), str(dup_copy))
+        self.assertTrue(copy_res["ok"])
+        dup_scan = self.tools.files.find_duplicates(str(folder))
+        self.assertTrue(dup_scan["ok"])
+        self.assertEqual(dup_scan["duplicate_groups"], 1)
+
+        # Organize preview + confirm
+        preview = self.tools.files.organize_directory(str(folder), execute=False)
+        self.assertTrue(preview["ok"])
+        self.assertEqual(preview["total_files"], 2)
+        org_exec = self.tools.files.organize_directory(str(folder), execute=True)
+        self.assertTrue(org_exec["ok"])
+        self.assertEqual(org_exec["moved_count"], 2)
+
+        # Denial stops permanent delete
+        self.tools.guard.set_confirm_callback(lambda _req: False)
+        moved_file = folder / "Documents" / "final_notes.txt"
+        del_denied = self.tools.files.delete_file(str(moved_file), permanent=True)
+        self.assertFalse(del_denied["ok"])
+        self.assertTrue(del_denied.get("cancelled"))
+        self.assertTrue(moved_file.exists())
+
+    def test_system_info_and_offline_ai_fallback(self) -> None:
+        sys_info = self.tools.system.get_system_info()
+        self.assertTrue(sys_info["ok"])
+        self.assertGreater(sys_info["ram_total_gb"], 0)
+
+        disks = self.tools.system.get_disk_space()
+        self.assertTrue(disks["ok"])
+        self.assertGreater(len(disks["drives"]), 0)
+
+        # Offline AI fallback executes local storage query without API key
+        resp = self.ai.process_message("How much free storage do I have?")
+        self.assertFalse(resp.online)
+        self.assertIn("get_disk_space", resp.used_tools)
+        self.assertIn("GB", resp.text)
+
+        # Offline AI fallback handles CPU/RAM query
+        resp_cpu = self.ai.process_message("Check CPU and RAM usage")
+        self.assertIn("get_resource_usage", resp_cpu.used_tools)
+        self.assertIn("CPU", resp_cpu.text)
+
+    def test_api_error_formatting_and_continuous_stt_toggle(self) -> None:
+        from unittest.mock import MagicMock
+        import httpx
+        from openai import APIStatusError
+        from voice.speech_to_text import SpeechToTextEngine
+
+        req = httpx.Request("POST", "https://api.openai.com/v1/chat/completions")
+        resp = httpx.Response(429, request=req)
+        err = APIStatusError(
+            "You exceeded your current quota",
+            response=resp,
+            body={"error": {"message": "You exceeded your current quota", "code": "insufficient_quota"}},
+        )
+        msg = self.ai._format_api_error(err)
+        self.assertIn("quota/credits exhausted", msg)
+
+        stt = SpeechToTextEngine(self.config)
+        stt.set_paused(True)
+        self.assertTrue(stt._paused)
+        stt.set_paused(False)
+        self.assertFalse(stt._paused)
+        MagicMock()
+
+    def test_per_provider_keys_and_gemini_thought_signature_preserved(self) -> None:
+        from unittest.mock import MagicMock, patch
+        from openai.types.chat import ChatCompletionMessage
+
+        # Save distinct keys for OpenAI and Gemini without clobbering each other
+        self.config.settings.api_provider = "openai"
+        self.config.set_api_key('  "sk-openai-1234567890"  ', provider="openai")
+        self.config.settings.api_provider = "gemini"
+        self.config.set_api_key("AIzaSyDummyGeminiKey123456789012345\n", provider="gemini")
+
+        self.assertEqual(self.config.get_api_key("openai"), "sk-openai-1234567890")
+        self.assertEqual(self.config.get_api_key("gemini"), "AIzaSyDummyGeminiKey123456789012345")
+        self.assertIn("generativelanguage.googleapis.com", self.config.get_effective_base_url())
+
+        # Reload ConfigManager from disk and verify both keys & Gemini base URL survive
+        reloaded = ConfigManager(app_root=self.config.app_root)
+        self.assertEqual(reloaded.get_api_key("openai"), "sk-openai-1234567890")
+        self.assertEqual(reloaded.get_api_key("gemini"), "AIzaSyDummyGeminiKey123456789012345")
+
+        # Verify Gemini extra_content.google.thought_signature is preserved across tool rounds
+        tc_msg = ChatCompletionMessage(
+            role="assistant",
+            content=None,
+            tool_calls=[
+                {
+                    "id": "call_gem_1",
+                    "type": "function",
+                    "function": {"name": "get_disk_space", "arguments": "{}"},
+                    "extra_content": {"google": {"thought_signature": "sig_xyz_999"}},
+                }
+            ],
+        )
+        final_msg = ChatCompletionMessage(role="assistant", content="Drives look clear, boss.")
+
+        resp1 = MagicMock()
+        resp1.choices = [MagicMock(message=tc_msg)]
+        resp2 = MagicMock()
+        resp2.choices = [MagicMock(message=final_msg)]
+
+        captured_messages: list[list[dict]] = []
+
+        def fake_create(**kwargs):
+            # Snapshot messages passed at each round
+            import copy
+            captured_messages.append(copy.deepcopy(kwargs["messages"]))
+            return resp1 if len(captured_messages) == 1 else resp2
+
+        fake_client = MagicMock()
+        fake_client.chat.completions.create.side_effect = fake_create
+
+        with patch.object(self.ai, "_build_client", return_value=fake_client):
+            result = self.ai.process_message("Check my disk space")
+
+        self.assertTrue(result.online)
+        self.assertEqual(result.text, "Drives look clear, boss.")
+        self.assertIn("get_disk_space", result.used_tools)
+        # Round 2 must include assistant tool_call with extra_content.google.thought_signature intact
+        round2_assistant = [m for m in captured_messages[1] if m.get("role") == "assistant"][0]
+        self.assertEqual(
+            round2_assistant["tool_calls"][0]["extra_content"]["google"]["thought_signature"],
+            "sig_xyz_999",
+        )
+
+    def test_spicy_humor_locked_and_stt_audio_gain(self) -> None:
+        import struct
+        from voice.speech_to_text import _apply_soft_gain, _pcm16_rms_raw
+
+        self.assertEqual(self.config.settings.sarcasm_level, "spicy")
+        self.personality.set_sarcasm_level("subtle")
+        self.assertEqual(self.personality.sarcasm_level, "spicy")
+
+        # Quiet 16-bit PCM signal should be boosted gently without clipping
+        quiet_pcm = struct.pack("<100h", *([800, -800] * 50))
+        boosted = _apply_soft_gain(quiet_pcm)
+        self.assertGreater(_pcm16_rms_raw(boosted), _pcm16_rms_raw(quiet_pcm))
+
+    def test_stt_prefilter_agc_and_barge_in_stop_logic(self) -> None:
+        import struct
+        import threading
+        from voice.speech_to_text import (
+            SpeechToTextEngine,
+            _SmoothAGC,
+            _lowpass_prefilter_pcm16,
+            _pcm16_rms_raw,
+            _remove_dc_offset,
+            is_stop_command,
+            matches_barge_in,
+            normalize_spoken_tokens,
+        )
+
+        # Prefer accurate 0.22-lgraph Vosk model over small-0.15 when both exist
+        small_am = self.config.models_dir / "vosk-model-small-en-us-0.15" / "am"
+        lgraph_am = self.config.models_dir / "vosk-model-en-us-0.22-lgraph" / "am"
+        small_am.mkdir(parents=True)
+        lgraph_am.mkdir(parents=True)
+        chosen = self.config.get_vosk_model_dir()
+        self.assertIsNotNone(chosen)
+        self.assertIn("0.22-lgraph", chosen.name)
+
+        # Anti-aliasing pre-filter attenuates Nyquist checkerboard while passing 48kHz PCM cleanly
+        nyquist_buzz = struct.pack("<60h", *([2000, -2000] * 30))
+        filtered = _lowpass_prefilter_pcm16(nyquist_buzz, 48000)
+        self.assertLess(_pcm16_rms_raw(filtered), _pcm16_rms_raw(nyquist_buzz) * 0.5)
+
+        # DC bias removal strips hardware offset
+        biased = struct.pack("<100h", *([1200] * 100))
+        cleaned_dc = _remove_dc_offset(biased)
+        self.assertLess(_pcm16_rms_raw(cleaned_dc), 50.0)
+
+        # Smooth AGC boosts quiet speech frames without jumping uncontrollably
+        agc = _SmoothAGC()
+        quiet = struct.pack("<200h", *([700, -700] * 100))
+        out_agc = agc.process(quiet, voiced=True)
+        self.assertGreater(_pcm16_rms_raw(out_agc), _pcm16_rms_raw(quiet))
+
+        # Barge-in stop detection & TTS self-echo protection
+        self.assertTrue(is_stop_command("stop"))
+        self.assertTrue(is_stop_command("Rocket stop"))
+        self.assertFalse(is_stop_command("how do I stop Windows updates"))
+
+        tts_words = normalize_spoken_tokens("Wait a second while I check your storage.")
+        self.assertIsNone(matches_barge_in("wait", tts_words))
+        self.assertEqual(matches_barge_in("stop", tts_words), "stop")
+        self.assertEqual(matches_barge_in("rocket stop", tts_words), "rocket stop")
+
+        stt = SpeechToTextEngine(self.config)
+        stt.set_barge_in(True, spoken_text="Wait a minute")
+        self.assertTrue(stt._barge_in)
+        self.assertIn("wait", stt._barge_in_spoken_words)
+        stt.set_barge_in(False)
+        self.assertFalse(stt._barge_in)
+
+        # AI cancellation aborts cleanly without storing empty assistant message
+        self.config.settings.api_provider = "openai"
+        self.config.set_api_key("sk-test-cancel", provider="openai")
+        cancel_ev = threading.Event()
+        cancel_ev.set()
+        resp = self.ai.process_message("Run a long task", cancel_event=cancel_ev)
+        self.assertTrue(resp.cancelled)
+
+        # Fast local reflex handles deterministic queries cleanly without cloud round-trip
+        t_resp = self.ai.process_message("What time is it?")
+        self.assertTrue(t_resp.online)
+        self.assertTrue(any(p in t_resp.text for p in ("AM", "PM")))
+        quip = self.personality.format_tool_quip("open_app", app="Chrome")
+        self.assertIn("Chrome", quip)
+
+
+if __name__ == "__main__":
+    unittest.main()

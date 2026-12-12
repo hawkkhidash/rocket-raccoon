@@ -1,0 +1,30 @@
+# Python environments & caches
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+
+# PyInstaller build & local distribution outputs
+build/
+dist/
+*.spec
+
+# Runtime user data, encrypted API secrets & local models
+database/
+logs/
+models/
+screenshots/
+.env
+*.db
+*.db-wal
+*.db-shm
+*.bin
+
+# OS / IDE metadata
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

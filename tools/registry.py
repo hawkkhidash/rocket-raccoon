@@ -1,0 +1,510 @@
+"""Unified tool registry, OpenAI function schemas, and safe execution dispatcher."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from core.config import ConfigManager
+from core.memory import MemoryStore
+from tools.app_control import AppController
+from tools.file_manager import FileManager
+from tools.permissions import PermissionGuard
+from tools.screenshot import ScreenshotTool
+from tools.system_control import SystemController
+from tools.web_search import WebSearchTool
+
+
+class ToolRegistry:
+    """Central hub exposing all Rocket Raccoon Windows, File, App, and Web tools."""
+
+    def __init__(self, config: ConfigManager, memory: MemoryStore) -> None:
+        self.config = config
+        self.memory = memory
+        self.guard = PermissionGuard(config, memory)
+        self.apps = AppController(self.guard, memory)
+        self.system = SystemController(self.guard)
+        self.files = FileManager(self.guard)
+        self.screenshot = ScreenshotTool(self.guard, config.screenshots_dir)
+        self.web = WebSearchTool(self.guard)
+
+    def get_openai_tools(self) -> list[dict[str, Any]]:
+        """Return OpenAI-compatible function tool definitions."""
+        return [
+            {
+                "type": "function",
+                "function": {
+                    "name": "open_app",
+                    "description": "Launch an installed Windows application by name, alias, or full .exe path.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "app_name_or_path": {
+                                "type": "string",
+                                "description": "App name (e.g. 'Chrome', 'Spotify', 'Notepad') or full executable path.",
+                            }
+                        },
+                        "required": ["app_name_or_path"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "close_app",
+                    "description": "Close a running user application by name.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "app_name": {"type": "string", "description": "Application or process name."}
+                        },
+                        "required": ["app_name"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "search_apps",
+                    "description": "Search installed Windows applications on this PC.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "query": {"type": "string", "description": "Partial app name to search for."}
+                        },
+                        "required": ["query"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "open_website",
+                    "description": "Open a URL in the user's default web browser.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "url": {"type": "string", "description": "Website URL (http/https)."}
+                        },
+                        "required": ["url"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "get_system_info",
+                    "description": "Get Windows OS, CPU, RAM capacity, and system uptime details.",
+                    "parameters": {"type": "object", "properties": {}},
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "get_resource_usage",
+                    "description": "Check live CPU percentage, RAM usage, and top memory-using apps.",
+                    "parameters": {"type": "object", "properties": {}},
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "get_battery_status",
+                    "description": "Check laptop battery percentage and charging status.",
+                    "parameters": {"type": "object", "properties": {}},
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "get_disk_space",
+                    "description": "Check free and used storage space across disk drives.",
+                    "parameters": {"type": "object", "properties": {}},
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "open_windows_settings",
+                    "description": "Open Windows Settings (main, display, sound, wifi, bluetooth, update, storage, privacy, apps).",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "page": {"type": "string", "description": "Settings page name."}
+                        },
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "control_volume",
+                    "description": "Control system audio volume: status, set (0-100), up, down, mute, unmute.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "action": {
+                                "type": "string",
+                                "enum": ["status", "set", "up", "down", "mute", "unmute"],
+                            },
+                            "level": {
+                                "type": "integer",
+                                "description": "Target volume 0-100 when action is 'set'.",
+                            },
+                        },
+                        "required": ["action"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "control_media",
+                    "description": "Control media playback (play_pause, next, previous, stop).",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "action": {
+                                "type": "string",
+                                "enum": ["play_pause", "next", "previous", "stop"],
+                            }
+                        },
+                        "required": ["action"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "list_directory",
+                    "description": "List files and folders inside an allowed user directory (e.g. Desktop, Downloads, Documents).",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "directory": {"type": "string"},
+                            "sort_by": {"type": "string", "enum": ["name", "size", "modified"]},
+                        },
+                        "required": ["directory"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "search_files",
+                    "description": "Search for files or folders by name, extension, or document topic (e.g. latest PDF, biggest files).",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "query": {"type": "string", "description": "Search term or keyword."},
+                            "directory": {"type": "string", "description": "Optional directory (e.g. Downloads, Desktop)."},
+                            "extension": {"type": "string", "description": "Optional file extension like '.pdf' or '.png'."},
+                            "sort_by": {"type": "string", "enum": ["modified", "size", "name"]},
+                            "max_results": {"type": "integer"},
+                        },
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "create_folder",
+                    "description": "Create a new folder inside an allowed directory (e.g. 'Desktop/Gaming' or 'Documents/Rocket Projects').",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"path": {"type": "string"}},
+                        "required": ["path"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "create_text_file",
+                    "description": "Create a text file inside an allowed directory (confirms before overwriting).",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "path": {"type": "string"},
+                            "content": {"type": "string"},
+                        },
+                        "required": ["path", "content"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "rename_file",
+                    "description": "Rename an existing file or folder.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "path": {"type": "string"},
+                            "new_name": {"type": "string"},
+                        },
+                        "required": ["path", "new_name"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "copy_file",
+                    "description": "Copy a file or folder to a destination inside allowed directories.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "source": {"type": "string"},
+                            "destination": {"type": "string"},
+                        },
+                        "required": ["source", "destination"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "move_file",
+                    "description": "Move a single file or folder to a destination inside allowed directories.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "source": {"type": "string"},
+                            "destination": {"type": "string"},
+                        },
+                        "required": ["source", "destination"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "delete_file",
+                    "description": "Delete a file or folder (moves to Recycle Bin by default, or permanent=true with explicit confirmation).",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "path": {"type": "string"},
+                            "permanent": {"type": "boolean"},
+                        },
+                        "required": ["path"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "move_matching_files",
+                    "description": "Bulk-move files matching an extension or filename pattern from source_dir to destination_dir (requests confirmation).",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "source_dir": {"type": "string"},
+                            "destination_dir": {"type": "string"},
+                            "extension": {"type": "string"},
+                            "name_contains": {"type": "string"},
+                        },
+                        "required": ["source_dir", "destination_dir"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "organize_directory",
+                    "description": "Organize loose files in Downloads or Desktop into category subfolders. Use execute=false first to preview, then execute=true to apply with confirmation.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "directory": {"type": "string"},
+                            "execute": {"type": "boolean"},
+                        },
+                        "required": ["directory"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "find_duplicates",
+                    "description": "Scan a directory for duplicate files using file size and SHA-256 hash.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"directory": {"type": "string"}},
+                        "required": ["directory"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "read_document",
+                    "description": "Read text contents of a supported file (.txt, .md, .json, .csv, .py, .pdf, .docx).",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"path": {"type": "string"}},
+                        "required": ["path"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "capture_screenshot",
+                    "description": "Take an authorized screenshot of the user's screen. Set analyze_with_vision=true when the user asked you to look at or inspect their screen.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "analyze_with_vision": {"type": "boolean"}
+                        },
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "web_search",
+                    "description": "Search the web for information and optionally open the search in the browser.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "query": {"type": "string"},
+                            "open_in_browser": {"type": "boolean"},
+                        },
+                        "required": ["query"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "save_memory",
+                    "description": "Save a non-sensitive user preference or useful fact to persistent SQLite memory (never store secrets or passwords).",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "category": {"type": "string"},
+                            "key": {"type": "string"},
+                            "value": {"type": "string"},
+                        },
+                        "required": ["key", "value"],
+                    },
+                },
+            },
+        ]
+
+    def execute_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        """Dispatch a validated tool call and return structured JSON-serializable output."""
+        args = arguments or {}
+        try:
+            if name == "open_app":
+                return self.apps.open_app(str(args.get("app_name_or_path", "")))
+            if name == "close_app":
+                return self.apps.close_app(str(args.get("app_name", "")))
+            if name == "search_apps":
+                return {"ok": True, "apps": self.apps.search_apps(str(args.get("query", "")))}
+            if name == "open_website":
+                return self.apps.open_website(str(args.get("url", "")))
+            if name == "get_system_info":
+                return self.system.get_system_info()
+            if name == "get_resource_usage":
+                return self.system.get_resource_usage()
+            if name == "get_battery_status":
+                return self.system.get_battery_status()
+            if name == "get_disk_space":
+                return self.system.get_disk_space()
+            if name == "open_windows_settings":
+                return self.system.open_windows_settings(str(args.get("page", "main")))
+            if name == "control_volume":
+                return self.system.control_volume(str(args.get("action", "status")), args.get("level"))
+            if name == "control_media":
+                return self.system.control_media(str(args.get("action", "play_pause")))
+            if name == "list_directory":
+                return self.files.list_directory(
+                    str(args.get("directory", "")),
+                    sort_by=str(args.get("sort_by", "name")),
+                )
+            if name == "search_files":
+                return self.files.search_files(
+                    query=str(args.get("query", "")),
+                    directory=str(args.get("directory", "")),
+                    extension=str(args.get("extension", "")),
+                    sort_by=str(args.get("sort_by", "modified")),
+                    max_results=int(args.get("max_results", 30)),
+                )
+            if name == "create_folder":
+                return self.files.create_folder(str(args.get("path", "")))
+            if name == "create_text_file":
+                return self.files.create_text_file(
+                    str(args.get("path", "")),
+                    str(args.get("content", "")),
+                )
+            if name == "rename_file":
+                return self.files.rename_file(
+                    str(args.get("path", "")),
+                    str(args.get("new_name", "")),
+                )
+            if name == "copy_file":
+                return self.files.copy_file(
+                    str(args.get("source", "")),
+                    str(args.get("destination", "")),
+                )
+            if name == "move_file":
+                return self.files.move_file(
+                    str(args.get("source", "")),
+                    str(args.get("destination", "")),
+                )
+            if name == "delete_file":
+                return self.files.delete_file(
+                    str(args.get("path", "")),
+                    permanent=bool(args.get("permanent", False)),
+                )
+            if name == "move_matching_files":
+                return self.files.move_matching_files(
+                    str(args.get("source_dir", "")),
+                    str(args.get("destination_dir", "")),
+                    extension=str(args.get("extension", "")),
+                    name_contains=str(args.get("name_contains", "")),
+                )
+            if name == "organize_directory":
+                return self.files.organize_directory(
+                    str(args.get("directory", "")),
+                    execute=bool(args.get("execute", False)),
+                )
+            if name == "find_duplicates":
+                return self.files.find_duplicates(str(args.get("directory", "")))
+            if name == "read_document":
+                return self.files.read_document(str(args.get("path", "")))
+            if name == "capture_screenshot":
+                res = self.screenshot.capture()
+                if res.get("ok") and args.get("analyze_with_vision"):
+                    res["analyze_with_vision"] = True
+                return res
+            if name == "web_search":
+                return self.web.search(
+                    str(args.get("query", "")),
+                    open_in_browser=bool(args.get("open_in_browser", False)),
+                )
+            if name == "save_memory":
+                key = str(args.get("key", "")).strip()
+                val = str(args.get("value", "")).strip()
+                cat = str(args.get("category", "preference")).strip()
+                if not key or not val:
+                    return {"ok": False, "error": "Both key and value are required."}
+                mem_id = self.memory.upsert_memory(key=key, value=val, category=cat)
+                self.guard.audit("save_memory", f"{cat}:{key}", "success")
+                return {"ok": True, "memory_id": mem_id, "key": key, "value": val}
+            return {"ok": False, "error": f"Unknown tool '{name}'."}
+        except Exception as exc:
+            self.guard.audit("tool_error", name, "error", str(exc))
+            return {"ok": False, "error": f"Tool '{name}' encountered an error: {exc}"}
+
+    def execute_tool_json(self, name: str, raw_arguments: str) -> tuple[dict[str, Any], str]:
+        try:
+            parsed = json.loads(raw_arguments) if raw_arguments else {}
+        except json.JSONDecodeError as exc:
+            err = {"ok": False, "error": f"Invalid tool arguments JSON: {exc}"}
+            return err, json.dumps(err)
+        result = self.execute_tool(name, parsed)
+        return result, json.dumps(result, ensure_ascii=False)
