@@ -195,6 +195,30 @@ class RocketCharacterRig:
         self.next_ear_at = now + random.uniform(3.2, 6.5)
         self.ear_twitch_until = 0.0
 
+        # Autonomous idle movement & natural walking state machine
+        self.behavior: str = "resting"
+        self._behavior_started_at: float = now
+        self._behavior_duration: float = random.uniform(15.0, 38.0)
+        self._next_behavior_at: float = now + self._behavior_duration
+        self._last_behavior: str = "resting"
+        self._rng = random.Random()
+
+        self.walk_x: float = 0.0          # normalized offset (-0.10 .. +0.10 of sprite width)
+        self.walk_y: float = 0.0          # normalized offset (-0.03 .. +0.03 of sprite height)
+        self.walk_scale: float = 1.0      # subtle depth scale (0.96 .. 1.045)
+        self.turn_yaw: float = 0.0        # -1.0 (left) .. +1.0 (right)
+        self.walk_phase: float = 0.0      # gait cycle phase
+        self.walk_blend: float = 0.0      # 0 = standing still, 1 = actively stepping
+        self.stretch_amt: float = 0.0     # 0..1 gentle stretch
+        self.tail_sway: float = 0.0
+        self._step_tick_prev: float = now
+        self._prev_walk_x: float = 0.0
+        self._prev_walk_y: float = 0.0
+        self._walk_dir_x: float = 1.0     # +1 right, -1 left for elliptical circle
+        self._auto_look_dx: float = 0.0
+        self._auto_look_tilt: float = 0.0
+        self._auto_ear_boost: float = 0.0
+
         # Cached scaled sprite & feathered rig layers
         self._layer_key: tuple[int, int, float, int] | None = None
         self._scaled_sprite: QPixmap | None = None
@@ -216,6 +240,13 @@ class RocketCharacterRig:
         self._brow_l_uv = QRectF()
         self._brow_r_pix: QPixmap | None = None
         self._brow_r_uv = QRectF()
+        self._leg_l_pix: QPixmap | None = None
+        self._leg_l_uv = QRectF()
+        self._leg_r_pix: QPixmap | None = None
+        self._leg_r_uv = QRectF()
+        self._tail_pix: QPixmap | None = None
+        self._tail_uv = QRectF()
+        self._torso_static_pix: QPixmap | None = None
 
     def set_viseme(
         self,
@@ -263,12 +294,176 @@ class RocketCharacterRig:
         self.speech_energy_target = 0.0
         self.viseme_name = "REST"
 
+    def trigger_behavior(self, name: str, duration: float | None = None) -> None:
+        """Start an autonomous idle movement sequence immediately (also used by tests)."""
+        now = time.monotonic()
+        self.behavior = name
+        self._behavior_started_at = now
+        if duration is not None:
+            self._behavior_duration = max(0.5, float(duration))
+        elif name == "walk_circle":
+            self._behavior_duration = self._rng.uniform(4.8, 6.5)
+        elif name in ("walk_left", "walk_right", "walk_forward_back", "half_turn"):
+            self._behavior_duration = self._rng.uniform(4.2, 6.0)
+        elif name in ("look_around", "stretch", "ear_alert"):
+            self._behavior_duration = self._rng.uniform(2.6, 4.2)
+        else:
+            self._behavior_duration = self._rng.uniform(15.0, 42.0)
+        self._next_behavior_at = now + self._behavior_duration
+        if name != "resting":
+            self._last_behavior = name
+        self._walk_dir_x = -1.0 if name == "walk_left" else 1.0
+
+    def _pick_next_behavior(self) -> str:
+        """Weighted, non-repeating random idle behavior selection (resting most of the time)."""
+        pool = [
+            ("look_around", 22),
+            ("ear_alert", 18),
+            ("stretch", 14),
+            ("walk_left", 13),
+            ("walk_right", 13),
+            ("walk_forward_back", 10),
+            ("half_turn", 6),
+            ("walk_circle", 4),
+        ]
+        filtered = [(b, w) for b, w in pool if b != self._last_behavior]
+        names = [b for b, _ in filtered]
+        weights = [w for _, w in filtered]
+        return self._rng.choices(names, weights=weights, k=1)[0]
+
+    def _step_autonomous_behavior(self, now: float, dt: float, state: str, emotion: str) -> None:
+        """Advance autonomous walking, circular pathing, stretching & looking around."""
+        tgt_x = 0.0
+        tgt_y = 0.0
+        tgt_scale = 1.0
+        tgt_yaw = 0.0
+        tgt_stretch = 0.0
+        self._auto_look_dx = 0.0
+        self._auto_look_tilt = 0.0
+        self._auto_ear_boost = 0.0
+
+        if state != "Idle":
+            # Active interaction overrides autonomous wandering cleanly without interrupting lip-sync
+            if self.behavior != "resting":
+                self.behavior = "resting"
+                self._next_behavior_at = now + self._rng.uniform(15.0, 38.0)
+            if state == "Listening":
+                tgt_yaw = 0.0
+                self._auto_ear_boost = -1.6
+            elif state == "Thinking":
+                self._auto_look_dx = math.sin(self.phase * 0.7) * 1.1
+                self._auto_look_tilt = math.sin(self.phase * 0.5) * 1.4
+            elif state == "Speaking":
+                if emotion in ("angry", "annoyed"):
+                    tgt_yaw = 0.35 * math.sin(min(1.0, (now % 4.0) / 1.5) * math.pi)
+                elif emotion == "excited":
+                    tgt_y = -0.008 * abs(math.sin(self.phase * 1.8))
+                    tgt_scale = 1.015
+        else:
+            if now >= self._next_behavior_at:
+                if self.behavior == "resting":
+                    self.trigger_behavior(self._pick_next_behavior())
+                else:
+                    self.trigger_behavior("resting")
+
+            el = max(0.0, now - self._behavior_started_at)
+            dur = max(0.5, self._behavior_duration)
+            u = min(1.0, el / dur)
+
+            if self.behavior == "look_around":
+                # Smooth left -> right -> center glance
+                if u < 0.35:
+                    k = math.sin((u / 0.35) * (math.pi * 0.5))
+                    self._auto_look_dx = -1.8 * k
+                    self._auto_look_tilt = -2.0 * k
+                    tgt_yaw = -0.22 * k
+                elif u < 0.75:
+                    k = math.sin(((u - 0.35) / 0.40) * math.pi)
+                    self._auto_look_dx = 1.8 * k
+                    self._auto_look_tilt = 2.0 * k
+                    tgt_yaw = 0.22 * k
+            elif self.behavior == "ear_alert":
+                k = math.sin(u * math.pi)
+                self._auto_ear_boost = -2.8 * k
+                self._auto_look_tilt = 2.2 * k
+            elif self.behavior == "stretch":
+                k = math.sin(u * math.pi)
+                tgt_stretch = k
+                tgt_y = -0.014 * k
+                self._auto_look_tilt = -1.6 * k
+            elif self.behavior in ("walk_left", "walk_right"):
+                d = -1.0 if self.behavior == "walk_left" else 1.0
+                # 0..0.35 walk out, 0.35..0.65 pause & look around, 0.65..1.0 walk back
+                if u < 0.35:
+                    k = u / 0.35
+                    tgt_x = d * 0.082 * (0.5 - 0.5 * math.cos(k * math.pi))
+                    tgt_yaw = d * 0.55
+                elif u < 0.65:
+                    tgt_x = d * 0.082
+                    look_k = math.sin(((u - 0.35) / 0.30) * math.pi * 2.0)
+                    self._auto_look_dx = 1.4 * look_k
+                    self._auto_look_tilt = 1.8 * look_k
+                    tgt_yaw = d * 0.25
+                else:
+                    k = (u - 0.65) / 0.35
+                    tgt_x = d * 0.082 * (0.5 + 0.5 * math.cos(k * math.pi))
+                    tgt_yaw = -d * 0.55
+            elif self.behavior == "walk_forward_back":
+                # Step slightly closer, pause, step back
+                if u < 0.35:
+                    k = 0.5 - 0.5 * math.cos((u / 0.35) * math.pi)
+                    tgt_y = 0.022 * k
+                    tgt_scale = 1.0 + 0.042 * k
+                elif u < 0.65:
+                    tgt_y = 0.022
+                    tgt_scale = 1.042
+                    self._auto_ear_boost = -1.5
+                else:
+                    k = 0.5 + 0.5 * math.cos(((u - 0.65) / 0.35) * math.pi)
+                    tgt_y = 0.022 * k
+                    tgt_scale = 1.0 + 0.042 * k
+            elif self.behavior == "half_turn":
+                k = math.sin(u * math.pi)
+                tgt_yaw = 0.72 * k
+                self._auto_look_tilt = 1.5 * k
+            elif self.behavior == "walk_circle":
+                # Smooth elliptical path returning cleanly to origin (0, 0)
+                ang = u * math.tau
+                tgt_x = 0.070 * math.sin(ang)
+                tgt_y = 0.024 * (1.0 - math.cos(ang))
+                tgt_scale = 1.0 + 0.026 * (1.0 - math.cos(ang))
+                # Face tangent direction along the ellipse
+                tgt_yaw = 0.68 * math.cos(ang)
+
+        # Clamp strictly inside stage bounds & interpolate smoothly (zero teleportation/jitter)
+        tgt_x = max(-0.095, min(0.095, tgt_x))
+        tgt_y = max(-0.028, min(0.028, tgt_y))
+        lerp = min(1.0, dt * 6.5)
+        self.walk_x += (tgt_x - self.walk_x) * lerp
+        self.walk_y += (tgt_y - self.walk_y) * lerp
+        self.walk_scale += (tgt_scale - self.walk_scale) * lerp
+        self.turn_yaw += (tgt_yaw - self.turn_yaw) * min(1.0, dt * 7.5)
+        self.stretch_amt += (tgt_stretch - self.stretch_amt) * min(1.0, dt * 6.0)
+
+        # Compute actual velocity to drive leg stepping only while physically moving
+        vel = math.hypot(self.walk_x - self._prev_walk_x, (self.walk_y - self._prev_walk_y) * 1.6) / max(0.005, dt)
+        self._prev_walk_x = self.walk_x
+        self._prev_walk_y = self.walk_y
+        target_blend = min(1.0, vel * 14.0) if vel > 0.006 else 0.0
+        self.walk_blend += (target_blend - self.walk_blend) * min(1.0, dt * 10.0)
+        if self.walk_blend > 0.03:
+            self.walk_phase = (self.walk_phase + dt * 9.5) % math.tau
+        self.tail_sway = math.sin(self.phase * 0.85 + self.walk_phase * 0.5) * (0.4 + 1.4 * self.walk_blend)
+
     def step(self, state: str, emotion: str, phase: float, audio_level: float = 0.0) -> None:
         """Advance rig interpolation cleanly at 30–60 FPS."""
         now = time.monotonic()
+        dt = max(0.005, min(0.08, now - self._step_tick_prev))
+        self._step_tick_prev = now
         self.state = state
         self.emotion = emotion
         self.phase = phase
+        self._step_autonomous_behavior(now, dt, state, emotion)
 
         # Blink cycle
         if self.blink_started_at <= 0.0 and now >= self.next_blink_at:
@@ -419,17 +614,18 @@ class RocketCharacterRig:
 
         self.brow_l_dy += (tgt_bl - self.brow_l_dy) * 0.26
         self.brow_r_dy += (tgt_br - self.brow_r_dy) * 0.26
-        self.gaze_dx += (tgt_gx - self.gaze_dx) * 0.18
+        self.gaze_dx += ((tgt_gx + self._auto_look_dx) - self.gaze_dx) * 0.18
         self.gaze_dy += (tgt_gy - self.gaze_dy) * 0.18
         self.squint += (tgt_squint - self.squint) * 0.24
-        self.head_tilt_deg += (tgt_tilt - self.head_tilt_deg) * 0.16
+        self.head_tilt_deg += ((tgt_tilt + self._auto_look_tilt + self.turn_yaw * 3.2) - self.head_tilt_deg) * 0.16
         self.head_nod_y += (tgt_nod - self.head_nod_y) * 0.22
-        self.ear_l_dy += (tgt_ear_l - self.ear_l_dy) * 0.24
-        self.ear_r_dy += (tgt_ear_r - self.ear_r_dy) * 0.24
+        self.ear_l_dy += ((tgt_ear_l + self._auto_ear_boost) - self.ear_l_dy) * 0.24
+        self.ear_r_dy += ((tgt_ear_r + self._auto_ear_boost) - self.ear_r_dy) * 0.24
 
-        # Breathing & subtle weight shift
+        # Breathing, subtle weight shift & walking vertical bob
         breath_amp = 1.8 if state == "Idle" else (2.4 if active_emo == "laughing" else 1.1)
-        self.breath_y = math.sin(phase * 0.48) * breath_amp
+        walk_bob = -abs(math.sin(self.walk_phase)) * 2.8 * self.walk_blend
+        self.breath_y = math.sin(phase * 0.48) * breath_amp + walk_bob
         self.body_sway_x = math.sin(phase * 0.24) * (1.6 if state == "Speaking" else 0.9)
 
     def ensure_layers(self, avatar_pixmap: QPixmap, sw: int, sh: int, dpr: float) -> QPixmap | None:
@@ -473,6 +669,16 @@ class RocketCharacterRig:
         self._brow_r_pix, self._brow_r_uv = _extract_feathered_patch(
             scaled, sw, sh, dpr, 0.520, 0.220, 0.068, 0.026, solid_r=0.50
         )
+        # Extract Left Leg, Right Leg, and Tail for real stepping & walking cycles
+        self._leg_l_pix, self._leg_l_uv = _extract_feathered_patch(
+            scaled, sw, sh, dpr, 0.13, 0.72, 0.31, 0.26, solid_r=0.65
+        )
+        self._leg_r_pix, self._leg_r_uv = _extract_feathered_patch(
+            scaled, sw, sh, dpr, 0.56, 0.72, 0.31, 0.26, solid_r=0.65
+        )
+        self._tail_pix, self._tail_uv = _extract_feathered_patch(
+            scaled, sw, sh, dpr, 0.67, 0.67, 0.32, 0.21, solid_r=0.58
+        )
         return scaled
 
     def paint_character(self, p: QPainter, sr: QRectF, avatar_pixmap: QPixmap, dpr: float) -> None:
@@ -483,10 +689,10 @@ class RocketCharacterRig:
         if scaled is None:
             return
 
-        w = sr.width()
-        h = sr.height()
-        sx0 = sr.x() + self.body_sway_x
-        sy0 = sr.y() + self.breath_y
+        w = sr.width() * self.walk_scale * (1.0 - 0.10 * abs(self.turn_yaw))
+        h = sr.height() * self.walk_scale * (1.0 + 0.025 * self.stretch_amt)
+        sx0 = sr.x() + (sr.width() - w) * 0.5 + self.walk_x * sr.width() + self.body_sway_x
+        sy0 = sr.y() + (sr.height() - h) + self.walk_y * sr.height() + self.breath_y
 
         def _uv_rect(uv: QRectF, dx: float = 0.0, dy: float = 0.0, dw: float = 0.0, dh: float = 0.0) -> QRectF:
             return QRectF(
@@ -496,9 +702,28 @@ class RocketCharacterRig:
                 uv.height() * h + dh,
             )
 
-        # 1. Base Full-Body / Torso + Shoulders (breathing + weight shift)
+        # 0. Subtle Tail Sway Behind Torso
+        if self._tail_pix is not None and abs(self.tail_sway) > 0.15:
+            p.drawPixmap(
+                _uv_rect(self._tail_uv, self.tail_sway * 1.6, -abs(self.tail_sway) * 0.8),
+                self._tail_pix,
+                QRectF(self._tail_pix.rect()),
+            )
+
+        # 1. Base Full-Body / Torso + Shoulders (breathing + weight shift + walking)
         body_rect = QRectF(sx0, sy0, w, h)
         p.drawPixmap(body_rect, scaled, QRectF(scaled.rect()))
+
+        # 1b. Articulated Alternating Leg / Foot Stepping while walking
+        if self.walk_blend > 0.04:
+            l_lift = max(0.0, math.sin(self.walk_phase)) * 6.5 * self.walk_blend
+            l_swing = math.cos(self.walk_phase) * 5.0 * self.walk_blend
+            r_lift = max(0.0, math.sin(self.walk_phase + math.pi)) * 6.5 * self.walk_blend
+            r_swing = math.cos(self.walk_phase + math.pi) * 5.0 * self.walk_blend
+            if self._leg_l_pix is not None:
+                p.drawPixmap(_uv_rect(self._leg_l_uv, l_swing, -l_lift), self._leg_l_pix, QRectF(self._leg_l_pix.rect()))
+            if self._leg_r_pix is not None:
+                p.drawPixmap(_uv_rect(self._leg_r_uv, r_swing, -r_lift), self._leg_r_pix, QRectF(self._leg_r_pix.rect()))
 
         # 2. Animated Head Pivot Transform (tilt + ears + entire face/muzzle/mouth locked together)
         p.save()

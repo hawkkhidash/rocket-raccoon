@@ -361,6 +361,48 @@ class RocketUISmokeTest(unittest.TestCase):
             widget.close()
         app.processEvents()
 
+    def test_autonomous_idle_walking_and_boundaries(self) -> None:
+        import time as _t
+        from PySide6.QtWidgets import QApplication
+        from ui.holographic_desktop import HolographicDesktopStage
+        from ui.orb_widget import AssistantOrbWidget
+
+        app = QApplication.instance() or QApplication([])
+        for widget in (AssistantOrbWidget(), HolographicDesktopStage()):
+            widget.resize(440, 440)
+            rig = widget.rig
+            self.assertEqual(rig.behavior, "resting")
+            self.assertGreaterEqual(rig._behavior_duration, 15.0)
+
+            # Non-repeating behavior selection
+            rig._last_behavior = "walk_circle"
+            picks = {rig._pick_next_behavior() for _ in range(12)}
+            self.assertNotIn("walk_circle", picks)
+
+            # Exercise walk_left & walk_circle: bounded within stage and steps feet
+            for bname in ("walk_left", "walk_circle", "stretch", "look_around"):
+                rig.trigger_behavior(bname, duration=2.0)
+                rig._behavior_started_at = _t.monotonic() - 0.50
+                for _ in range(10):
+                    rig._step_tick_prev = _t.monotonic() - 0.03
+                    widget._tick()
+                self.assertLessEqual(abs(rig.walk_x), 0.10)
+                self.assertLessEqual(abs(rig.walk_y), 0.03)
+                if bname in ("walk_left", "walk_circle"):
+                    self.assertGreater(rig.walk_blend, 0.05)
+
+            # Speaking overrides wandering and returns toward center without breaking lip-sync
+            widget.set_state("Speaking")
+            rig.set_named_viseme("AA")
+            for _ in range(12):
+                rig._step_tick_prev = _t.monotonic() - 0.03
+                widget._tick()
+            self.assertEqual(rig.behavior, "resting")
+            self.assertGreater(rig.mouth_open, 0.70)
+            self.assertFalse(widget.grab().isNull())
+            widget.close()
+        app.processEvents()
+
 
 if __name__ == "__main__":
     unittest.main()
