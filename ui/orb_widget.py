@@ -25,12 +25,12 @@ from core.config import get_bundle_root
 class AssistantOrbWidget(QWidget):
     """Centerpiece Full-Body Rocket Hologram Stage matching the Raccoon AI reference blueprint."""
 
-    # Exact landmark coordinates on 1176x1436 rocket_fullbody_hd.png (H_ratio = 0.845)
-    _FB_EYE_L = (0.384, 0.279)
-    _FB_EYE_R = (0.562, 0.275)
-    _FB_MOUTH = (0.470, 0.350)
-    _FB_GOGGLE_L = (0.365, 0.156)
-    _FB_GOGGLE_R = (0.565, 0.151)
+    # Exact landmark coordinates on 1176x1510 rocket_fullbody_hd.png (H_ratio = 0.888)
+    _FB_EYE_L = (0.384, 0.265)
+    _FB_EYE_R = (0.562, 0.262)
+    _FB_MOUTH = (0.470, 0.333)
+    _FB_GOGGLE_L = (0.365, 0.148)
+    _FB_GOGGLE_R = (0.565, 0.144)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -500,21 +500,21 @@ class AssistantOrbWidget(QWidget):
                 sy0 = sprite_top
                 self._sprite_rect = QRectF(sx0, sy0, target_w, target_h)
 
-                # Extract facial patches matching rocket_fullbody_hd.png normalized coords
+                # Extract facial patches matching rocket_fullbody_hd.png normalized coords (1176x1510)
                 self._jaw_pix, self._jaw_uv = self._extract_feathered_patch_rect(
-                    scaled, sw, sh, dpr, 0.415, 0.349, 0.115, 0.038, solid_r=0.52
+                    scaled, sw, sh, dpr, 0.415, 0.332, 0.115, 0.036, solid_r=0.52
                 )
                 self._cheek_l_pix, self._cheek_l_uv = self._extract_feathered_patch_rect(
-                    scaled, sw, sh, dpr, 0.388, 0.312, 0.052, 0.033, solid_r=0.45
+                    scaled, sw, sh, dpr, 0.388, 0.297, 0.052, 0.031, solid_r=0.45
                 )
                 self._cheek_r_pix, self._cheek_r_uv = self._extract_feathered_patch_rect(
-                    scaled, sw, sh, dpr, 0.510, 0.312, 0.052, 0.033, solid_r=0.45
+                    scaled, sw, sh, dpr, 0.510, 0.297, 0.052, 0.031, solid_r=0.45
                 )
                 self._brow_l_pix, self._brow_l_uv = self._extract_feathered_patch_rect(
-                    scaled, sw, sh, dpr, 0.358, 0.234, 0.064, 0.026, solid_r=0.50
+                    scaled, sw, sh, dpr, 0.358, 0.223, 0.064, 0.025, solid_r=0.50
                 )
                 self._brow_r_pix, self._brow_r_uv = self._extract_feathered_patch_rect(
-                    scaled, sw, sh, dpr, 0.522, 0.232, 0.064, 0.026, solid_r=0.50
+                    scaled, sw, sh, dpr, 0.522, 0.221, 0.064, 0.025, solid_r=0.50
                 )
                 p.drawPixmap(self._sprite_rect, scaled, QRectF(scaled.rect()))
             else:
