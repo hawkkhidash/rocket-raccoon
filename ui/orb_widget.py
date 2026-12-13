@@ -25,12 +25,12 @@ from core.config import get_bundle_root
 class AssistantOrbWidget(QWidget):
     """Centerpiece Full-Body Rocket Hologram Stage matching the Raccoon AI reference blueprint."""
 
-    # Exact landmark coordinates measured on 588x850 rocket_fullbody.png (aspect 294:425)
-    _FB_EYE_L = (0.384, 0.236)
-    _FB_EYE_R = (0.562, 0.232)
-    _FB_MOUTH = (0.470, 0.296)
-    _FB_GOGGLE_L = (0.365, 0.132)
-    _FB_GOGGLE_R = (0.565, 0.128)
+    # Exact landmark coordinates on 1176x1436 rocket_fullbody_hd.png (H_ratio = 0.845)
+    _FB_EYE_L = (0.384, 0.279)
+    _FB_EYE_R = (0.562, 0.275)
+    _FB_MOUTH = (0.470, 0.350)
+    _FB_GOGGLE_L = (0.365, 0.156)
+    _FB_GOGGLE_R = (0.565, 0.151)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -338,10 +338,10 @@ class AssistantOrbWidget(QWidget):
     def _geometry_metrics(self, w: float, h: float) -> tuple[float, float, float, float]:
         cx = w * 0.50
         podium_y = max(280.0, h - 42.0)
-        sprite_top = 18.0
+        sprite_top = 14.0
         sprite_h = max(240.0, podium_y - sprite_top + 6.0)
-        halo_r = min(sprite_h * 0.44, w * 0.44, 224.0)
-        cy = max(halo_r + 10.0, sprite_top + halo_r * 0.80)
+        halo_r = min(sprite_h * 0.45, w * 0.46, 290.0)
+        cy = max(halo_r + 10.0, sprite_top + halo_r * 0.86)
         return cx, cy, halo_r, podium_y
 
     def _rebuild_stage_cache(self, width: int, height: int, dpr: float) -> None:
@@ -500,21 +500,21 @@ class AssistantOrbWidget(QWidget):
                 sy0 = sprite_top
                 self._sprite_rect = QRectF(sx0, sy0, target_w, target_h)
 
-                # Extract facial patches using exact measured coordinates on full-body sprite
+                # Extract facial patches matching rocket_fullbody_hd.png normalized coords
                 self._jaw_pix, self._jaw_uv = self._extract_feathered_patch_rect(
-                    scaled, sw, sh, dpr, 0.415, 0.295, 0.115, 0.032, solid_r=0.52
+                    scaled, sw, sh, dpr, 0.415, 0.349, 0.115, 0.038, solid_r=0.52
                 )
                 self._cheek_l_pix, self._cheek_l_uv = self._extract_feathered_patch_rect(
-                    scaled, sw, sh, dpr, 0.388, 0.264, 0.052, 0.028, solid_r=0.45
+                    scaled, sw, sh, dpr, 0.388, 0.312, 0.052, 0.033, solid_r=0.45
                 )
                 self._cheek_r_pix, self._cheek_r_uv = self._extract_feathered_patch_rect(
-                    scaled, sw, sh, dpr, 0.510, 0.264, 0.052, 0.028, solid_r=0.45
+                    scaled, sw, sh, dpr, 0.510, 0.312, 0.052, 0.033, solid_r=0.45
                 )
                 self._brow_l_pix, self._brow_l_uv = self._extract_feathered_patch_rect(
-                    scaled, sw, sh, dpr, 0.358, 0.198, 0.064, 0.022, solid_r=0.50
+                    scaled, sw, sh, dpr, 0.358, 0.234, 0.064, 0.026, solid_r=0.50
                 )
                 self._brow_r_pix, self._brow_r_uv = self._extract_feathered_patch_rect(
-                    scaled, sw, sh, dpr, 0.522, 0.196, 0.064, 0.022, solid_r=0.50
+                    scaled, sw, sh, dpr, 0.522, 0.232, 0.064, 0.026, solid_r=0.50
                 )
                 p.drawPixmap(self._sprite_rect, scaled, QRectF(scaled.rect()))
             else:
@@ -525,56 +525,6 @@ class AssistantOrbWidget(QWidget):
                 target_rect = QRectF(cx - img_r, cy - img_r, img_r * 2.0, img_r * 2.0)
                 self._sprite_rect = target_rect
                 p.drawPixmap(target_rect, scaled, QRectF(scaled.rect()))
-
-        # 4. Iconic Wide Chamfered Holographic Shield Banner aligned cleanly over shins above boots
-        if self._use_fullbody and not self._sprite_rect.isNull():
-            sr = self._sprite_rect
-            banner_top = sr.y() + sr.height() * 0.742
-            banner_h = max(62.0, sr.height() * 0.172)
-            banner_w = min(410.0, max(340.0, sr.width() * 1.15), w * 0.86)
-        else:
-            banner_w = min(380.0, w * 0.82)
-            banner_h = 72.0
-            banner_top = podium_y - banner_h - 16.0
-        cham = 22.0
-        banner_poly = QPolygonF([
-            QPointF(cx - banner_w * 0.5 + cham, banner_top),
-            QPointF(cx + banner_w * 0.5 - cham, banner_top),
-            QPointF(cx + banner_w * 0.5, banner_top + banner_h * 0.5),
-            QPointF(cx + banner_w * 0.5 - cham, banner_top + banner_h),
-            QPointF(cx - banner_w * 0.5 + cham, banner_top + banner_h),
-            QPointF(cx - banner_w * 0.5, banner_top + banner_h * 0.5),
-        ])
-        b_bg = QLinearGradient(cx, banner_top, cx, banner_top + banner_h)
-        b_bg.setColorAt(0.0, QColor(4, 22, 50, 232))
-        b_bg.setColorAt(0.5, QColor(2, 13, 32, 238))
-        b_bg.setColorAt(1.0, QColor(4, 22, 48, 232))
-        p.setBrush(b_bg)
-        p.setPen(QPen(QColor(0, 228, 255, 110), 8.0))
-        p.drawPolygon(banner_poly)
-        p.setPen(QPen(QColor("#00E5FF"), 2.4))
-        p.drawPolygon(banner_poly)
-        p.setPen(QPen(QColor("#E8FCFF"), 1.0))
-        p.drawPolygon(banner_poly)
-
-        # Title: RACCOON AI (centered vertically inside banner shield)
-        p.setPen(QColor("#FFFFFF"))
-        f_title = QFont("Segoe UI", 22, QFont.Black)
-        f_title.setLetterSpacing(QFont.AbsoluteSpacing, 2.4)
-        p.setFont(f_title)
-        title_y = banner_top + max(6.0, (banner_h - 56.0) * 0.42)
-        p.drawText(QRectF(cx - banner_w * 0.46, title_y, banner_w * 0.92, 34.0), Qt.AlignCenter, "RACCOON AI")
-
-        sub_y = title_y + 42.0
-        p.setPen(QPen(QColor(0, 228, 255, 195), 1.4))
-        p.drawLine(QPointF(cx - banner_w * 0.36, sub_y), QPointF(cx - banner_w * 0.22, sub_y))
-        p.drawLine(QPointF(cx + banner_w * 0.22, sub_y), QPointF(cx + banner_w * 0.36, sub_y))
-
-        p.setPen(QColor("#BCEFFF"))
-        f_sub = QFont("Segoe UI", 9, QFont.Bold)
-        f_sub.setLetterSpacing(QFont.AbsoluteSpacing, 2.6)
-        p.setFont(f_sub)
-        p.drawText(QRectF(cx - banner_w * 0.44, sub_y - 9.0, banner_w * 0.88, 18.0), Qt.AlignCenter, "YOUR AI ASSISTANT")
 
         p.end()
         self._stage_cache = pix
