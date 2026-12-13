@@ -20,6 +20,7 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import QWidget
 
 from core.config import get_bundle_root
+from ui.rocket_rig import RocketCharacterRig
 
 
 class AssistantOrbWidget(QWidget):
@@ -60,17 +61,8 @@ class AssistantOrbWidget(QWidget):
         self._stage_cache: QPixmap | None = None
         self._stage_cache_key: tuple[int, int, float, str, str, str] | None = None
 
-        # Feathered face expression patches
-        self._jaw_pix: QPixmap | None = None
-        self._jaw_uv: QRectF = QRectF()
-        self._cheek_l_pix: QPixmap | None = None
-        self._cheek_l_uv: QRectF = QRectF()
-        self._cheek_r_pix: QPixmap | None = None
-        self._cheek_r_uv: QRectF = QRectF()
-        self._brow_l_pix: QPixmap | None = None
-        self._brow_l_uv: QRectF = QRectF()
-        self._brow_r_pix: QPixmap | None = None
-        self._brow_r_uv: QRectF = QRectF()
+        # Layered 2D Character Rig (Body + Head + Ears + Muzzle + Jaw + Cheeks + Eyes + Visemes)
+        self.rig = RocketCharacterRig()
         self._sprite_rect: QRectF = QRectF()
 
         # Phoneme Viseme animation state
@@ -136,11 +128,11 @@ class AssistantOrbWidget(QWidget):
         if not self.isVisible():
             return
         if self._quality == "low":
-            interval = 33 if self._state == "Speaking" else 55
+            interval = 33 if self._state == "Speaking" else 48
         elif self._quality == "high":
-            interval = 18 if self._state == "Speaking" else 28
+            interval = 16 if self._state == "Speaking" else 24
         else:
-            interval = 22 if self._state == "Speaking" else 34
+            interval = 16 if self._state == "Speaking" else 28
         self._timer.start(interval)
 
     def showEvent(self, event) -> None:  # noqa: N802
@@ -175,6 +167,7 @@ class AssistantOrbWidget(QWidget):
         elif state == "Success":
             self._success_pulse = 1.0
         if state != "Speaking":
+            self.rig.reset_mouth()
             self._mouth_target = 0.0
             self._spread_target = 0.0
             self._teeth_target = 0.0
@@ -204,135 +197,51 @@ class AssistantOrbWidget(QWidget):
         pressed: float,
         energy: float,
     ) -> None:
-        self._mouth_target = max(0.0, min(1.0, float(open_y)))
-        self._spread_target = max(-1.0, min(1.0, float(spread_x)))
-        self._teeth_target = max(0.0, min(1.0, float(teeth)))
-        self._pressed_target = max(0.0, min(1.0, float(pressed)))
-        self._speech_energy_target = max(0.0, min(1.0, float(energy)))
-        self._last_viseme_at = time.monotonic()
+        self.rig.set_viseme(open_y, spread_x, teeth, pressed, energy)
+        self._mouth_target = self.rig.mouth_target
+        self._spread_target = self.rig.spread_target
+        self._teeth_target = self.rig.teeth_target
+        self._pressed_target = self.rig.pressed_target
+        self._speech_energy_target = self.rig.speech_energy_target
+        self._last_viseme_at = self.rig.last_viseme_at
 
     def _tick(self) -> None:
-        now = time.monotonic()
-        if self._blink_started_at <= 0.0 and now >= self._next_blink_at:
-            self._blink_started_at = now
-        if self._blink_started_at > 0.0:
-            elapsed = now - self._blink_started_at
-            dur = 0.14
-            if elapsed >= dur:
-                self._blink = 0.0
-                self._blink_started_at = 0.0
-                self._next_blink_at = now + random.uniform(3.2, 6.0)
-            else:
-                self._blink = math.sin((elapsed / dur) * math.pi)
-        else:
-            self._blink = 0.0
+        self.rig.step(self._state, self._emotion, self._phase, self._audio_level)
+        # Mirror rig channels for compatibility
+        self._mouth_open = self.rig.mouth_open
+        self._spread_x = self.rig.spread_x
+        self._teeth = self.rig.teeth
+        self._pressed = self.rig.pressed
+        self._speech_energy = self.rig.speech_energy
+        self._blink = self.rig.blink
+        self._brow_l_dy = self.rig.brow_l_dy
+        self._brow_r_dy = self.rig.brow_r_dy
+        self._gaze_dx = self.rig.gaze_dx
+        self._gaze_dy = self.rig.gaze_dy
+        self._head_tilt_deg = self.rig.head_tilt_deg
+        self._breath_y = self.rig.breath_y
 
         if self._state == "Speaking":
             step = 0.14
-            since_v = now - self._last_viseme_at
-            if since_v <= 0.22:
-                mt, st, tt, pt, et = (
-                    self._mouth_target,
-                    self._spread_target,
-                    self._teeth_target,
-                    self._pressed_target,
-                    self._speech_energy_target,
-                )
-            elif since_v <= 0.45:
-                # Brief inter-word pause: settle softly instead of inventing fake sine flapping
-                mt, st, tt, pt, et = 0.05, 0.0, 0.0, 0.0, 0.18
-            else:
-                mt, st, tt, pt, et = 0.0, 0.0, 0.0, 0.0, 0.05
-            self._mouth_open += (mt - self._mouth_open) * 0.72
-            self._spread_x += (st - self._spread_x) * 0.65
-            self._teeth += (tt - self._teeth) * 0.68
-            self._pressed += (pt - self._pressed) * 0.72
-            self._speech_energy += (et - self._speech_energy) * 0.55
             target_light = 0.72 + 0.28 * self._speech_energy
-        else:
-            self._mouth_open *= 0.50
-            self._spread_x *= 0.50
-            self._teeth *= 0.50
-            self._pressed *= 0.50
-            self._speech_energy *= 0.50
-            if self._mouth_open < 0.01:
-                self._mouth_open = 0.0
-            if abs(self._spread_x) < 0.01:
-                self._spread_x = 0.0
-
-            if self._state == "Listening":
-                step = 0.10 + self._audio_level * 0.07
-                target_light = 0.65 + self._audio_level * 0.35
-            elif self._state == "Thinking":
-                step = 0.14
-                target_light = 0.78
-            elif self._state == "Executing":
-                step = 0.16
-                target_light = 0.90
-            elif self._state == "Error":
-                step = 0.10
-                target_light = 0.78
-            elif self._state == "Success":
-                step = 0.12
-                target_light = 0.88
-            else:
-                step = 0.045
-                target_light = 0.44
-
-        # Natural idle micro-glances
-        if now >= self._next_glance_at:
-            if self._state == "Idle":
-                self._glance_target = (random.uniform(-1.3, 1.3), random.uniform(-0.8, 0.6))
-            elif self._state == "Speaking":
-                self._glance_target = (random.uniform(-0.9, 0.9), random.uniform(-0.5, 0.4))
-            else:
-                self._glance_target = (0.0, 0.0)
-            self._next_glance_at = now + random.uniform(2.6, 5.4)
-
-        emo = self._emotion if self._state == "Speaking" else ("angry" if self._state == "Error" else "neutral")
-        tgt_tilt = 0.0
-        if self._state == "Thinking":
-            tgt_bl, tgt_br, tgt_gx, tgt_gy = -2.0, 0.6, -1.4, -0.9
-            tgt_tilt = -1.1
-        elif emo == "sarcastic":
-            tgt_bl, tgt_br = -2.5, 0.8
-            tgt_gx, tgt_gy = self._glance_target
-            tgt_tilt = 1.2
-        elif emo in ("angry", "annoyed"):
-            tgt_bl, tgt_br = 2.0, 2.0
-            tgt_gx, tgt_gy = (0.0, 0.2)
-            tgt_tilt = -0.8
-        elif emo in ("laughing", "excited", "surprised"):
-            tgt_bl, tgt_br = -2.2 * max(self._speech_energy, 0.55), -2.2 * max(self._speech_energy, 0.55)
-            tgt_gx, tgt_gy = self._glance_target
-            tgt_tilt = 0.8 * math.sin(self._phase * 1.4)
-        elif emo == "confused":
-            tgt_bl, tgt_br = -2.1, 0.5
-            tgt_gx, tgt_gy = -1.1, -0.6
-            tgt_tilt = 2.2
-        elif emo == "sigh":
-            tgt_bl, tgt_br = 1.1, 1.1
-            tgt_gx, tgt_gy = (0.0, 0.6)
-            tgt_tilt = -0.6
-        elif self._state == "Speaking":
-            tgt_bl = -1.1 * max(self._speech_energy, 0.3)
-            tgt_br = -0.7 * max(self._speech_energy, 0.3)
-            tgt_gx, tgt_gy = self._glance_target
-            tgt_tilt = 0.55 * math.sin(self._phase * 0.9)
         elif self._state == "Listening":
-            tgt_bl, tgt_br, tgt_gx, tgt_gy = -0.8, -0.8, 0.0, 0.0
-            tgt_tilt = 0.6
+            step = 0.10 + self._audio_level * 0.07
+            target_light = 0.65 + self._audio_level * 0.35
+        elif self._state == "Thinking":
+            step = 0.14
+            target_light = 0.78
+        elif self._state == "Executing":
+            step = 0.16
+            target_light = 0.90
+        elif self._state == "Error":
+            step = 0.10
+            target_light = 0.78
+        elif self._state == "Success":
+            step = 0.12
+            target_light = 0.88
         else:
-            tgt_bl, tgt_br = 0.0, 0.0
-            tgt_gx, tgt_gy = self._glance_target
-            tgt_tilt = 0.35 * math.sin(self._phase * 0.32)
-
-        self._brow_l_dy += (tgt_bl - self._brow_l_dy) * 0.26
-        self._brow_r_dy += (tgt_br - self._brow_r_dy) * 0.26
-        self._gaze_dx += (tgt_gx - self._gaze_dx) * 0.18
-        self._gaze_dy += (tgt_gy - self._gaze_dy) * 0.18
-        self._head_tilt_deg += (tgt_tilt - self._head_tilt_deg) * 0.15
-        self._breath_y = math.sin(self._phase * 0.48) * (1.2 if self._state == "Idle" else 0.7)
+            step = 0.045
+            target_light = 0.44
 
         self._light_energy += (target_light - self._light_energy) * 0.20
         if self._exec_burst > 0.0:
@@ -478,46 +387,18 @@ class AssistantOrbWidget(QWidget):
             p.drawEllipse(QPointF(cx, podium_y), plat_rx * sc, plat_ry * sc)
         p.restore()
 
-        # 3. Full-Body Glowing Hologram Rocket Character Standing Above/Into Pedestal
+        # 3. Compute Full-Body Sprite Bounds (Rig is painted dynamically in paintEvent, NOT baked static!)
         if not self._avatar_pixmap.isNull():
             if self._use_fullbody:
                 sprite_top = 10.0
                 target_h = max(230.0, (podium_y + 8.0) - sprite_top)
                 target_w = target_h * (self._avatar_pixmap.width() / max(1.0, float(self._avatar_pixmap.height())))
-                sw = max(16, int(round(target_w * dpr)))
-                sh = max(16, int(round(target_h * dpr)))
-                scaled = self._avatar_pixmap.scaled(sw, sh, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-                scaled.setDevicePixelRatio(dpr)
-
                 sx0 = cx - target_w * 0.50
                 sy0 = sprite_top
                 self._sprite_rect = QRectF(sx0, sy0, target_w, target_h)
-
-                # Extract facial patches matching rocket_hologram_hd.png normalized coords (1176x1510)
-                self._jaw_pix, self._jaw_uv = self._extract_feathered_patch_rect(
-                    scaled, sw, sh, dpr, 0.415, 0.332, 0.115, 0.036, solid_r=0.52
-                )
-                self._cheek_l_pix, self._cheek_l_uv = self._extract_feathered_patch_rect(
-                    scaled, sw, sh, dpr, 0.388, 0.297, 0.052, 0.031, solid_r=0.45
-                )
-                self._cheek_r_pix, self._cheek_r_uv = self._extract_feathered_patch_rect(
-                    scaled, sw, sh, dpr, 0.510, 0.297, 0.052, 0.031, solid_r=0.45
-                )
-                self._brow_l_pix, self._brow_l_uv = self._extract_feathered_patch_rect(
-                    scaled, sw, sh, dpr, 0.358, 0.223, 0.064, 0.025, solid_r=0.50
-                )
-                self._brow_r_pix, self._brow_r_uv = self._extract_feathered_patch_rect(
-                    scaled, sw, sh, dpr, 0.522, 0.221, 0.064, 0.025, solid_r=0.50
-                )
-                p.drawPixmap(self._sprite_rect, scaled, QRectF(scaled.rect()))
             else:
                 img_r = halo_r * 1.10
-                px_size = max(16, int(round(img_r * 2.0 * dpr)))
-                scaled = self._avatar_pixmap.scaled(px_size, px_size, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-                scaled.setDevicePixelRatio(dpr)
-                target_rect = QRectF(cx - img_r, cy - img_r, img_r * 2.0, img_r * 2.0)
-                self._sprite_rect = target_rect
-                p.drawPixmap(target_rect, scaled, QRectF(scaled.rect()))
+                self._sprite_rect = QRectF(cx - img_r, cy - img_r, img_r * 2.0, img_r * 2.0)
 
         # 4. Signature Translucent Chamfered Hexagon Hologram Prism Emitter Rising From Pedestal Lens (Clean, ZERO text)
         p.save()
@@ -593,15 +474,16 @@ class AssistantOrbWidget(QWidget):
         if self._stage_cache is not None:
             p.drawPixmap(0, 0, self._stage_cache)
 
+        if not self._avatar_pixmap.isNull() and not self._sprite_rect.isNull():
+            if self._use_fullbody:
+                self.rig.paint_character(p, self._sprite_rect, self._avatar_pixmap, dpr)
+            else:
+                px_size = max(16, int(round(self._sprite_rect.width() * dpr)))
+                scaled = self._avatar_pixmap.scaled(px_size, px_size, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+                scaled.setDevicePixelRatio(dpr)
+                p.drawPixmap(self._sprite_rect, scaled, QRectF(scaled.rect()))
+
         self._paint_state_lighting(p, cx, cy, halo_r, podium_y, w)
-        if self._use_fullbody and not self._sprite_rect.isNull():
-            p.save()
-            pivot = QPointF(self._sprite_rect.center().x(), self._sprite_rect.y() + self._sprite_rect.height() * 0.38)
-            p.translate(pivot.x(), pivot.y() + self._breath_y)
-            p.rotate(self._head_tilt_deg * 0.35)
-            p.translate(-pivot.x(), -pivot.y())
-            self._paint_face_expressions(p, self._sprite_rect)
-            p.restore()
 
     def _paint_state_lighting(
         self,

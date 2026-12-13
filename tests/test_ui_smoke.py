@@ -294,7 +294,8 @@ class RocketUISmokeTest(unittest.TestCase):
         from PySide6.QtWidgets import QApplication
         from ui.holographic_desktop import HolographicDesktopStage
         from ui.orb_widget import AssistantOrbWidget
-        from voice.text_to_speech import classify_speech_emotion
+        from ui.rocket_rig import VISEME_SHAPES
+        from voice.text_to_speech import build_phoneme_timeline, classify_speech_emotion
 
         app = QApplication.instance() or QApplication([])
         self.assertEqual(classify_speech_emotion("Hahaha, that was hilarious!"), "laughing")
@@ -303,6 +304,11 @@ class RocketUISmokeTest(unittest.TestCase):
         self.assertEqual(classify_speech_emotion("Boom! Nailed it!"), "excited")
         self.assertEqual(classify_speech_emotion("Wait, which one do you mean?"), "confused")
 
+        # Full sentence phoneme timeline covers distinct vowels, consonants & sentence pause
+        tl = build_phoneme_timeline("Hello boss. Look at that, maybe open Chrome!")
+        self.assertGreater(len(tl), 15)
+        self.assertEqual(tl[-1][1], (0.0, 0.0, 0.0, 0.0, 0.05))
+
         for widget in (AssistantOrbWidget(), HolographicDesktopStage()):
             widget.resize(420, 420)
             widget.set_state("Idle")
@@ -310,24 +316,44 @@ class RocketUISmokeTest(unittest.TestCase):
                 widget._tick()
             self.assertEqual(widget._mouth_open, 0.0)
 
+            # Exercise all 8 visemes on the layered 2D rig
             widget.set_state("Speaking")
-            widget.set_emotion("sarcastic")
-            # A-wide viseme
-            widget.set_speech_viseme(0.94, 0.06, 0.35, 0.0, 1.0)
-            for _ in range(4):
-                widget._tick()
-            self.assertGreater(widget._mouth_open, 0.70)
+            for vname in ("AA", "EE", "OO", "FF", "MBP", "TH", "L", "REST"):
+                widget.rig.set_named_viseme(vname)
+                for _ in range(5):
+                    widget._tick()
+                if vname == "AA":
+                    self.assertGreater(widget.rig.mouth_open, 0.70)
+                    self.assertGreater(widget.rig.muzzle_flare, 0.20)
+                elif vname == "EE":
+                    self.assertGreater(widget.rig.spread_x, 0.40)
+                elif vname == "OO":
+                    self.assertLess(widget.rig.spread_x, -0.35)
+                elif vname == "MBP":
+                    self.assertLess(widget.rig.mouth_open, 0.12)
+                    self.assertGreater(widget.rig.pressed, 0.70)
+                elif vname == "TH":
+                    self.assertGreater(widget.rig.tongue, 0.40)
 
-            # Closed M/B/P viseme
-            widget.set_speech_viseme(0.0, -0.08, 0.0, 1.0, 0.42)
-            for _ in range(6):
+            # Laughing animation: eye squint + jaw bursts + render cleanly
+            widget.set_emotion("laughing")
+            widget.rig.last_viseme_at = 0.0
+            for _ in range(8):
                 widget._tick()
-            self.assertLess(widget._mouth_open, 0.12)
-            self.assertGreater(widget._pressed, 0.65)
+            self.assertGreater(widget.rig.squint, 0.25)
+            self.assertGreater(widget.rig.mouth_open, 0.25)
+
+            # Sarcastic expression: asymmetric brows + render offscreen pixmap
+            widget.set_emotion("sarcastic")
+            for _ in range(8):
+                widget._tick()
+            snap = widget.grab()
+            self.assertFalse(snap.isNull())
 
             # Stop speaking -> returns cleanly to closed idle
             widget.set_state("Idle")
-            for _ in range(12):
+            widget.set_emotion("neutral")
+            for _ in range(15):
                 widget._tick()
             self.assertEqual(widget._mouth_open, 0.0)
             widget.close()

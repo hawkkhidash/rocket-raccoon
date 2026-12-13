@@ -36,6 +36,60 @@ _VISEME_MAP: dict[int, tuple[float, float, float, float, float]] = {
     21: (0.00, -0.08, 0.00, 1.00, 0.42), # p, b, m (closed pressed lips)
 }
 
+_PHONEME_VISEME_VALUES: dict[str, tuple[float, float, float, float, float]] = {
+    "REST": (0.00, 0.00, 0.00, 0.00, 0.05),
+    "AA":   (0.92, 0.10, 0.35, 0.00, 0.96),
+    "EE":   (0.44, 0.62, 0.78, 0.00, 0.80),
+    "OO":   (0.56, -0.58, 0.08, 0.00, 0.84),
+    "FF":   (0.18, 0.22, 0.95, 0.25, 0.56),
+    "MBP":  (0.00, -0.08, 0.00, 1.00, 0.42),
+    "TH":   (0.30, 0.20, 0.88, 0.00, 0.58),
+    "L":    (0.38, 0.14, 0.52, 0.00, 0.66),
+}
+
+
+def build_phoneme_timeline(text: str) -> list[tuple[float, tuple[float, float, float, float, float]]]:
+    """Build cumulative (t_sec, (open_y, spread_x, teeth, pressed, energy)) timeline for fallback sync."""
+    s = (text or "").lower()
+    out: list[tuple[float, tuple[float, float, float, float, float]]] = []
+    t = 0.0
+    i = 0
+    n = len(s)
+    while i < n:
+        ch = s[i]
+        nxt = s[i + 1] if i + 1 < n else ""
+        if ch in (" ", "\t", "\n"):
+            dur, code = 0.04, "REST"
+        elif ch in (",", ";", "—"):
+            dur, code = 0.13, "REST"
+        elif ch in (".", "!", "?"):
+            dur, code = 0.22, "REST"
+        elif ch == "t" and nxt == "h":
+            dur, code = 0.075, "TH"
+            i += 1
+        elif ch in ("f", "v"):
+            dur, code = 0.070, "FF"
+        elif ch in ("m", "b", "p"):
+            dur, code = 0.068, "MBP"
+        elif ch == "l":
+            dur, code = 0.065, "L"
+        elif ch in ("o", "u", "w", "q"):
+            dur, code = 0.082, "OO"
+        elif ch in ("e", "i", "y"):
+            dur, code = 0.078, "EE"
+        elif ch == "a":
+            dur, code = 0.088, "AA"
+        elif ch.isalpha():
+            dur, code = 0.055, ("EE" if ch in ("s", "z", "c") else "AA")
+        else:
+            i += 1
+            continue
+        out.append((t, _PHONEME_VISEME_VALUES[code]))
+        t += dur
+        i += 1
+    out.append((t, _PHONEME_VISEME_VALUES["REST"]))
+    return out
+
 
 def classify_speech_emotion(text: str) -> str:
     """Classify Rocket's facial emotion from the spoken line for synchronized expressions."""
@@ -119,6 +173,10 @@ class TextToSpeechEngine:
         self._on_emotion_changed: Callable[[str], None] | None = None
         self._available = False
         self._voices_cache: list[dict[str, str]] = []
+        self._received_sapi_viseme = False
+        self._speech_started_at = 0.0
+        self._fallback_timeline: list[tuple[float, tuple[float, float, float, float, float]]] = []
+        self._fallback_idx = 0
         self._ready_event = threading.Event()
         self._worker = threading.Thread(target=self._run_loop, name="RocketTTSWorker", daemon=True)
         self._worker.start()
@@ -245,10 +303,12 @@ class TextToSpeechEngine:
 
             class _SAPISink:
                 def OnViseme(self, stream_num, stream_pos, duration, next_viseme, feature, cur_viseme):
+                    engine_ref._received_sapi_viseme = True
                     oy, sx, th, pr, en = _VISEME_MAP.get(int(cur_viseme), (0.35, 0.05, 0.30, 0.0, 0.60))
                     engine_ref._emit_mouth(oy, en, sx, th, pr)
 
                 def OnEndStream(self, stream_num, stream_pos):
+                    engine_ref._fallback_timeline = []
                     engine_ref._emit_mouth(0.0, 0.0, 0.0, 0.0, 0.0)
                     engine_ref._emit_emotion("neutral")
 
@@ -292,9 +352,26 @@ class TextToSpeechEngine:
                             pythoncom.PumpWaitingMessages()
                         except Exception:
                             pass
+                    # Fallback phoneme timeline ONLY if SAPI OnViseme hasn't fired
+                    if (
+                        self._speaking
+                        and not self._received_sapi_viseme
+                        and self._fallback_timeline
+                        and (time.monotonic() - self._speech_started_at) >= 0.10
+                    ):
+                        elapsed_s = time.monotonic() - self._speech_started_at
+                        while (
+                            self._fallback_idx < len(self._fallback_timeline)
+                            and self._fallback_timeline[self._fallback_idx][0] <= elapsed_s
+                        ):
+                            oy, sx, th, pr, en = self._fallback_timeline[self._fallback_idx][1]
+                            self._emit_mouth(oy, en, sx, th, pr)
+                            self._fallback_idx += 1
+
                     # Poll SAPI RunningState (1 = done, 2 = speaking)
                     try:
                         if self._speaking and voice.Status.RunningState == 1:
+                            self._fallback_timeline = []
                             self._emit_mouth(0.0, 0.0, 0.0, 0.0, 0.0)
                             self._emit_emotion("neutral")
                             self._emit_speaking(False)
@@ -348,6 +425,10 @@ class TextToSpeechEngine:
                                     break
                         if gen != self._speak_generation:
                             continue
+                        self._received_sapi_viseme = False
+                        self._speech_started_at = time.monotonic()
+                        self._fallback_timeline = build_phoneme_timeline(str(speech_text))
+                        self._fallback_idx = 0
                         self._emit_emotion(classify_speech_emotion(str(speech_text)))
                         self._emit_speaking(True)
                         sapi_xml = build_expressive_sapi_xml(str(speech_text))

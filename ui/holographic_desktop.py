@@ -39,6 +39,7 @@ from core.vision_service import (
 from tools.system_control import SystemController
 from ui.chat_widget import RocketVisionButton, _MicOrbButton
 from ui.hud_widgets import make_tactical_icon
+from ui.rocket_rig import RocketCharacterRig
 
 
 class HolographicDesktopStage(QWidget):
@@ -67,6 +68,7 @@ class HolographicDesktopStage(QWidget):
         self._ring_cache: QPixmap | None = None
         self._ring_cache_key: tuple[int, int, float, str] | None = None
         self._sprite_rect = QRectF()
+        self.rig = RocketCharacterRig()
 
         # Viseme & expression state synchronized to TTS
         self._mouth_target = 0.0
@@ -144,7 +146,7 @@ class HolographicDesktopStage(QWidget):
         elif self._quality == "high":
             interval = 26 if self._state == "Speaking" else 34
         else:
-            interval = 22 if self._state == "Speaking" else 34
+            interval = 16 if self._state == "Speaking" else 28
         self._timer.start(interval)
 
     def showEvent(self, event) -> None:  # noqa: N802
@@ -174,6 +176,7 @@ class HolographicDesktopStage(QWidget):
         elif state == "Error":
             self._error_pulse = 1.0
         if state != "Speaking":
+            self.rig.reset_mouth()
             self._mouth_target = 0.0
             self._spread_target = 0.0
             self._teeth_target = 0.0
@@ -199,70 +202,32 @@ class HolographicDesktopStage(QWidget):
         pressed: float,
         energy: float,
     ) -> None:
-        self._mouth_target = max(0.0, min(1.0, float(open_y)))
-        self._spread_target = max(-1.0, min(1.0, float(spread_x)))
-        self._teeth_target = max(0.0, min(1.0, float(teeth)))
-        self._pressed_target = max(0.0, min(1.0, float(pressed)))
-        self._speech_energy_target = max(0.0, min(1.0, float(energy)))
-        self._last_viseme_at = time.monotonic()
+        self.rig.set_viseme(open_y, spread_x, teeth, pressed, energy)
+        self._mouth_target = self.rig.mouth_target
+        self._spread_target = self.rig.spread_target
+        self._teeth_target = self.rig.teeth_target
+        self._pressed_target = self.rig.pressed_target
+        self._speech_energy_target = self.rig.speech_energy_target
+        self._last_viseme_at = self.rig.last_viseme_at
 
     def _tick(self) -> None:
-        now = time.monotonic()
-        if self._blink_started_at <= 0.0 and now >= self._next_blink_at:
-            self._blink_started_at = now
-        if self._blink_started_at > 0.0:
-            elapsed = now - self._blink_started_at
-            dur = 0.14
-            if elapsed >= dur:
-                self._blink = 0.0
-                self._blink_started_at = 0.0
-                self._next_blink_at = now + random.uniform(3.2, 6.0)
-            else:
-                self._blink = math.sin((elapsed / dur) * math.pi)
-        else:
-            self._blink = 0.0
+        self.rig.step(self._state, self._emotion, self._phase, self._audio_level)
+        self._mouth_open = self.rig.mouth_open
+        self._spread_x = self.rig.spread_x
+        self._teeth = self.rig.teeth
+        self._pressed = self.rig.pressed
+        self._speech_energy = self.rig.speech_energy
+        self._blink = self.rig.blink
+        self._head_tilt_deg = self.rig.head_tilt_deg
+        self._gaze_dx = self.rig.gaze_dx
+        self._gaze_dy = self.rig.gaze_dy
 
         if self._state == "Speaking":
             step = 0.14
-            since_v = now - self._last_viseme_at
-            if since_v <= 0.22:
-                mt, st, tt, pt, et = (
-                    self._mouth_target,
-                    self._spread_target,
-                    self._teeth_target,
-                    self._pressed_target,
-                    self._speech_energy_target,
-                )
-            elif since_v <= 0.45:
-                mt, st, tt, pt, et = 0.05, 0.0, 0.0, 0.0, 0.18
-            else:
-                mt, st, tt, pt, et = 0.0, 0.0, 0.0, 0.0, 0.05
-            self._mouth_open += (mt - self._mouth_open) * 0.72
-            self._spread_x += (st - self._spread_x) * 0.65
-            self._teeth += (tt - self._teeth) * 0.68
-            self._pressed += (pt - self._pressed) * 0.72
-            self._speech_energy += (et - self._speech_energy) * 0.55
             target_light = 0.78 + 0.22 * self._speech_energy
         else:
-            self._mouth_open *= 0.50
-            self._spread_x *= 0.50
-            self._teeth *= 0.50
-            self._pressed *= 0.50
-            self._speech_energy *= 0.50
-            if self._mouth_open < 0.01:
-                self._mouth_open = 0.0
             step = 0.065 if self._state in ("Thinking", "Executing") else (0.045 if self._state == "Listening" else 0.025)
             target_light = 0.70 if self._state == "Listening" else (0.60 if self._state in ("Thinking", "Executing") else 0.46)
-
-        if now >= self._next_glance_at:
-            self._glance_target = (random.uniform(-1.1, 1.1), random.uniform(-0.6, 0.5)) if self._state in ("Idle", "Speaking") else (0.0, 0.0)
-            self._next_glance_at = now + random.uniform(2.6, 5.2)
-
-        emo = self._emotion if self._state == "Speaking" else "neutral"
-        tgt_tilt = 2.0 if emo == "confused" else (1.1 if emo == "sarcastic" else (0.6 * math.sin(self._phase * 0.9) if self._state == "Speaking" else 0.3 * math.sin(self._phase * 0.35)))
-        self._head_tilt_deg += (tgt_tilt - self._head_tilt_deg) * 0.15
-        self._gaze_dx += (self._glance_target[0] - self._gaze_dx) * 0.18
-        self._gaze_dy += (self._glance_target[1] - self._gaze_dy) * 0.18
 
         self._light_energy += (target_light - self._light_energy) * 0.20
         self._exec_burst *= 0.85
@@ -395,20 +360,15 @@ class HolographicDesktopStage(QWidget):
         # 1. BACK HALF of Saturn Rings (passing behind Rocket's back)
         self._paint_saturn_pass(p, cx, saturn_cy, ring_r, max_r, le, t_anim, "back")
 
-        # 2. Centered Floating Full-Body Cyan Hologram Rocket (subtle levitation float)
+        # 2. Centered Floating Full-Body Cyan Hologram Rocket (layered 2D rig + levitation float)
         if not self._avatar_pixmap.isNull():
-            float_dy = math.sin(self._phase * 0.75) * 2.8
+            float_dy = math.sin(self._phase * 0.75) * 2.4
             target_h = max(210.0, ring_r * 1.66)
             target_w = target_h * (self._avatar_pixmap.width() / max(1.0, float(self._avatar_pixmap.height())))
-            sw = max(16, int(round(target_w * dpr)))
-            sh = max(16, int(round(target_h * dpr)))
-            scaled = self._avatar_pixmap.scaled(sw, sh, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-            scaled.setDevicePixelRatio(dpr)
-
             sx0 = cx - target_w * 0.50
             sy0 = cy - target_h * 0.49 + float_dy
             self._sprite_rect = QRectF(sx0, sy0, target_w, target_h)
-            p.drawPixmap(self._sprite_rect, scaled, QRectF(scaled.rect()))
+            self.rig.paint_character(p, self._sprite_rect, self._avatar_pixmap, dpr)
 
         # 3. FRONT HALF of Saturn Rings (sweeping across in front of Rocket's waist/chest)
         self._paint_saturn_pass(p, cx, saturn_cy, ring_r, max_r, le, t_anim, "front")
@@ -451,15 +411,6 @@ class HolographicDesktopStage(QWidget):
                 p.setPen(Qt.NoPen)
                 p.setBrush(QColor(145, 250, 255, int(190 * tw + 45)))
                 p.drawEllipse(QPointF(bx, by), br * 0.42, br * 0.42)
-
-        if not self._sprite_rect.isNull():
-            p.save()
-            pivot = QPointF(self._sprite_rect.center().x(), self._sprite_rect.y() + self._sprite_rect.height() * 0.38)
-            p.translate(pivot)
-            p.rotate(self._head_tilt_deg * 0.35)
-            p.translate(-pivot.x(), -pivot.y())
-            self._paint_face_motion(p, self._sprite_rect)
-            p.restore()
 
     def _paint_face_motion(self, p: QPainter, sr: QRectF) -> None:
         sw, sh = sr.width(), sr.height()
