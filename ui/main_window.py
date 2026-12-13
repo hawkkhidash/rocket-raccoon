@@ -31,6 +31,7 @@ from ui.chat_history_view import ChatHistoryView
 from ui.chat_widget import HomeChatWidget
 from ui.confirm_dialog import ConfirmationBridge
 from ui.file_manager_view import FileManagerView
+from ui.holographic_desktop import HolographicDesktopWidget
 from ui.hud_widgets import CommandStageBackdrop, TacticalMicroStatusPill, make_tactical_icon
 from ui.pc_info_view import PCInfoView
 from ui.settings_window import SettingsView
@@ -236,6 +237,7 @@ class RocketMainWindow(QMainWindow):
         self._wire_vision_signals()
         self.apply_theme(self.config.settings.theme)
         self.apply_visual_quality(getattr(self.config.settings, "visual_quality", "balanced"))
+        self.apply_interface_style(getattr(self.config.settings, "interface_style", "original"), persist=False)
         self.home_view.today_panel.configure_privacy(
             bool(getattr(self.config.settings, "location_permission", False)),
             str(getattr(self.config.settings, "location_label", "")),
@@ -339,12 +341,18 @@ class RocketMainWindow(QMainWindow):
         h_lay.addWidget(win_box)
         outer.addWidget(self.header_bar)
 
-        # Primary Stacked Layer: Page 0 = Permanent Futuristic Command Centre, Page 1 = Active Secondary Overlay Drawer
+        # Primary Stacked Layer: Page 0 = Active Main Interface Stack, Page 1 = Active Secondary Overlay Drawer
         self.root_stack = QStackedWidget()
         self.root_stack.setStyleSheet("background: transparent;")
 
+        self.interface_stack = QStackedWidget()
+        self.interface_stack.setStyleSheet("background: transparent;")
+
         self.home_view = HomeChatWidget(self.tools.system)
-        self.root_stack.addWidget(self.home_view)
+        self.holo_desktop_view = HolographicDesktopWidget(self.tools.system)
+        self.interface_stack.addWidget(self.home_view)          # 0: Original Interface (Default)
+        self.interface_stack.addWidget(self.holo_desktop_view)  # 1: Rocket Holographic Desktop
+        self.root_stack.addWidget(self.interface_stack)
 
         # Secondary Overlay Container (rendered seamlessly inside translucent dark HUD panel when a command is clicked)
         self.overlay_container = QWidget()
@@ -428,18 +436,29 @@ class RocketMainWindow(QMainWindow):
         self.footer_ai = QLabel("")
         self.footer_model = QLabel("")
 
-        # Wire Command Centre signals
-        self.home_view.send_requested.connect(self._send_user_message)
-        self.home_view.mic_toggled.connect(self._toggle_mic_listening)
-        self.home_view.stop_speaking_requested.connect(self._interrupt_rocket)
+        # Wire Command Centre & Holographic Desktop signals to the shared Rocket AI backend
+        for view in (self.home_view, self.holo_desktop_view):
+            view.send_requested.connect(self._send_user_message)
+            view.mic_toggled.connect(self._toggle_mic_listening)
+            view.stop_speaking_requested.connect(self._interrupt_rocket)
+            view.vision_toggled.connect(self._toggle_rocket_vision)
+            view.vision_pause_toggled.connect(self._toggle_vision_pause)
+            view.vision_stop_requested.connect(self._stop_rocket_vision)
+            view.vision_quality_changed.connect(self._on_vision_quality_changed)
+            view.command_shortcut_requested.connect(self._on_command_shortcut)
+
+        self.home_view.screen_look_requested.connect(self._trigger_screen_look)
+        self.holo_desktop_view.desktop_shortcut_requested.connect(self._on_desktop_shortcut)
+        self.holo_desktop_view.switch_interface_requested.connect(
+            lambda st: self.apply_interface_style(st, persist=True)
+        )
+        self.holo_desktop_view.roast_requested.connect(self._trigger_roast_mode)
+        self.holo_desktop_view.minimize_requested.connect(self.showMinimized)
+        self.holo_desktop_view.maximize_requested.connect(self._toggle_maximize)
+        self.holo_desktop_view.close_requested.connect(self.close)
+
         self._esc_shortcut = QShortcut(QKeySequence(Qt.Key_Escape), self)
         self._esc_shortcut.activated.connect(self._on_escape_pressed)
-        self.home_view.screen_look_requested.connect(self._trigger_screen_look)
-        self.home_view.vision_toggled.connect(self._toggle_rocket_vision)
-        self.home_view.vision_pause_toggled.connect(self._toggle_vision_pause)
-        self.home_view.vision_stop_requested.connect(self._stop_rocket_vision)
-        self.home_view.vision_quality_changed.connect(self._on_vision_quality_changed)
-        self.home_view.command_shortcut_requested.connect(self._on_command_shortcut)
 
         self.auto_view.screen_look_requested.connect(self._trigger_screen_look)
         self.history_view.conversation_selected.connect(self._load_conversation_id)
@@ -447,6 +466,9 @@ class RocketMainWindow(QMainWindow):
 
         self.settings_view.settings_applied.connect(self._on_settings_applied)
         self.settings_view.theme_changed.connect(self.apply_theme)
+        self.settings_view.interface_style_changed.connect(
+            lambda st: self.apply_interface_style(st, persist=False)
+        )
         self.settings_view.visual_quality_changed.connect(self.apply_visual_quality)
         self.settings_view.history_cleared.connect(self._load_initial_conversation)
 
@@ -474,7 +496,10 @@ class RocketMainWindow(QMainWindow):
             self.showMaximized()
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
-        if event.button() == Qt.LeftButton and self.header_bar.geometry().contains(event.position().toPoint()):
+        if event.button() == Qt.LeftButton and (
+            self.header_bar.geometry().contains(event.position().toPoint())
+            or (not self.header_bar.isVisible() and event.position().y() <= 44)
+        ):
             self._drag_pos = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
             event.accept()
 
@@ -495,6 +520,7 @@ class RocketMainWindow(QMainWindow):
     def _toggle_center_feed(self) -> None:
         self.close_overlay()
         self.home_view.toggle_feed_page()
+        self.holo_desktop_view.toggle_feed_page()
 
     def _on_escape_pressed(self) -> None:
         if self.root_stack.currentIndex() == 1:
@@ -503,16 +529,65 @@ class RocketMainWindow(QMainWindow):
             self._interrupt_rocket()
 
     @Slot(str)
+    def _on_desktop_shortcut(self, key: str) -> None:
+        """Launch real Windows applications/folders from Rocket Holographic Desktop shortcuts."""
+        import subprocess
+        if key == "this_pc":
+            try:
+                subprocess.Popen(["explorer.exe", "shell:MyComputerFolder"])
+            except Exception:
+                self.open_command_overlay("manage_files")
+            return
+        if key == "recycle_bin":
+            try:
+                subprocess.Popen(["explorer.exe", "shell:RecycleBinFolder"])
+            except Exception as exc:
+                self._broadcast_append("assistant", f"Could not open Recycle Bin: {exc}")
+            return
+        app_map = {
+            "chrome": "Google Chrome",
+            "edge": "Microsoft Edge",
+            "steam": "Steam",
+            "discord": "Discord",
+            "epic": "Epic Games Launcher",
+            "vscode": "Visual Studio Code",
+        }
+        target_name = app_map.get(key, key)
+        res = self.tools.apps.open_application(target_name)
+        msg = res.get("message") or (f"Opening {target_name}." if res.get("success") else f"{target_name} wasn't found installed on this PC.")
+        self._broadcast_append("assistant", msg, tools=["open_application"])
+
+    @Slot(str)
     def _on_command_shortcut(self, key: str) -> None:
         if key == "tactical_scan":
             self._run_tactical_scan()
         else:
             self.open_command_overlay(key)
 
+    def _broadcast_status(self, state: str, detail: str = "") -> None:
+        self.home_view.set_status(state, detail)
+        self.holo_desktop_view.set_status(state, detail)
+
+    def _broadcast_busy(self, busy: bool) -> None:
+        self.home_view.set_busy(busy)
+        self.holo_desktop_view.set_busy(busy)
+
+    def _broadcast_speaking(self, speaking: bool) -> None:
+        self.home_view.set_speaking_ui(speaking)
+        self.holo_desktop_view.set_speaking_ui(speaking)
+
+    def _broadcast_listening(self, listening: bool) -> None:
+        self.home_view.set_listening_ui(listening)
+        self.holo_desktop_view.set_listening_ui(listening)
+
+    def _broadcast_append(self, role: str, content: str, tools: list[str] | None = None) -> None:
+        self.home_view.append_message(role, content, tools=tools)
+        self.holo_desktop_view.append_message(role, content, tools=tools)
+
     def _run_tactical_scan(self) -> None:
         """Execute a live diagnostic system & security posture scan (or analyze Vision screen)."""
         self.close_overlay()
-        self.home_view.set_status("Executing", "Running Tactical Diagnostic Scan...")
+        self._broadcast_status("Executing", "Running Tactical Diagnostic Scan...")
         tel = self.tools.system.get_live_hud_telemetry()
         net_lbl = f"Online ({tel['network_kbps']:.1f} KB/s)" if tel["network_online"] else "Offline"
         vis_lbl = f"LIVE ({self.vision_service.state})" if self.vision_service.is_running else "OFF (Click Eye icon to share)"
@@ -521,12 +596,12 @@ class RocketMainWindow(QMainWindow):
             f"CPU: {tel['cpu_percent']}% | RAM: {tel['ram_percent']}% ({tel['ram_used_gb']}/{tel['ram_total_gb']} GB) | "
             f"Storage: {tel['storage_free_gb']} GB free | Network: {net_lbl} | Screen Vision: {vis_lbl}."
         )
-        self.home_view.append_message("assistant", summary, tools=["tactical_scan"])
-        self.home_view.set_status("Success", "Tactical Scan nominal")
+        self._broadcast_append("assistant", summary, tools=["tactical_scan"])
+        self._broadcast_status("Success", "Tactical Scan nominal")
         if self.vision_service.is_active:
             self._send_user_message("Inspect my active screen right now and report any errors or important elements.")
         else:
-            QTimer.singleShot(1400, lambda: self.home_view.set_status("Idle"))
+            QTimer.singleShot(1400, lambda: self._broadcast_status("Idle"))
 
     def open_command_overlay(self, key: str) -> None:
         titles = {
@@ -557,6 +632,21 @@ class RocketMainWindow(QMainWindow):
     def close_overlay(self) -> None:
         self.root_stack.setCurrentIndex(0)
 
+    def apply_interface_style(self, style: str, persist: bool = False) -> None:
+        """Switch seamlessly between Original Interface (Default) and Rocket Holographic Desktop."""
+        st = "holographic_desktop" if style == "holographic_desktop" else "original"
+        self.interface_stack.setCurrentIndex(1 if st == "holographic_desktop" else 0)
+        self.header_bar.setVisible(st == "original")
+        if hasattr(self, "settings_view") and hasattr(self.settings_view, "interface_style_combo"):
+            idx = self.settings_view.interface_style_combo.findData(st)
+            if idx >= 0 and self.settings_view.interface_style_combo.currentIndex() != idx:
+                self.settings_view.interface_style_combo.blockSignals(True)
+                self.settings_view.interface_style_combo.setCurrentIndex(idx)
+                self.settings_view.interface_style_combo.blockSignals(False)
+        if persist and getattr(self.config.settings, "interface_style", "original") != st:
+            self.config.settings.interface_style = st
+            self.config.save_settings()
+
     def apply_theme(self, theme_name: str) -> None:
         self.setStyleSheet(build_stylesheet(theme_name))
         pal = get_palette(theme_name)
@@ -566,6 +656,7 @@ class RocketMainWindow(QMainWindow):
         q = quality if quality in ("low", "balanced", "high") else "balanced"
         self.stage_backdrop.set_quality(q)
         self.home_view.set_visual_quality(q)
+        self.holo_desktop_view.set_visual_quality(q)
 
     def _on_settings_applied(self) -> None:
         self.home_view.today_panel.configure_privacy(
@@ -592,12 +683,15 @@ class RocketMainWindow(QMainWindow):
         if online:
             self.online_badge.set_online_state("● ONLINE", True)
             self.footer_ai.setText(f"AI: Connected ({self.config.settings.api_provider})")
+            self.holo_desktop_view.set_online_status("● ONLINE", True, self.footer_ai.text())
         elif self.config.has_api_credentials():
             self.online_badge.set_online_state("● API ERROR", False)
             self.footer_ai.setText(f"AI: {self.ai_engine.last_status_message}")
+            self.holo_desktop_view.set_online_status("● API ERROR", False, self.footer_ai.text())
         else:
             self.online_badge.set_online_state("● OFFLINE (LOCAL)", False)
             self.footer_ai.setText("AI: Offline (Set API Key in Settings)")
+            self.holo_desktop_view.set_online_status("● OFFLINE", False, self.footer_ai.text())
 
         self.online_badge.setToolTip(f"{self.footer_ai.text()} | Model: {self.config.settings.model}")
         self.footer_model.setText(f"Model: {self.config.settings.model}")
@@ -619,17 +713,21 @@ class RocketMainWindow(QMainWindow):
     def _load_initial_conversation(self) -> None:
         msgs = self.conversation.get_display_messages()
         self.home_view.load_messages(msgs, show_banner=False)
+        self.holo_desktop_view.load_messages(msgs, show_banner=False)
 
     def _load_conversation_id(self, cid: int) -> None:
         self.conversation.switch_conversation(cid)
-        self.home_view.load_messages(self.conversation.get_display_messages())
+        msgs = self.conversation.get_display_messages()
+        self.home_view.load_messages(msgs)
+        self.holo_desktop_view.load_messages(msgs)
         self.close_overlay()
 
     def _start_new_chat(self) -> None:
         self.conversation.start_new_conversation("New Session")
         self.home_view.load_messages([])
+        self.holo_desktop_view.load_messages([])
         greeting = self.personality.get_startup_greeting(self.config.has_api_credentials())
-        self.home_view.append_message("assistant", greeting)
+        self._broadcast_append("assistant", greeting)
         self.close_overlay()
 
     def _sync_voice_gate(self, suppress_cooldown: bool = False) -> None:
@@ -663,15 +761,15 @@ class RocketMainWindow(QMainWindow):
         if scroll_res.get("was_running"):
             was_active = True
         self.tts.stop()
-        self.home_view.set_busy(False)
-        self.home_view.set_speaking_ui(False)
+        self._broadcast_busy(False)
+        self._broadcast_speaking(False)
         self._sync_voice_gate(suppress_cooldown=suppress_cooldown)
         if self.stt.is_listening:
-            self.home_view.set_status("Listening", "Stopped — listening...")
+            self._broadcast_status("Listening", "Stopped — listening...")
         elif was_active:
-            self.home_view.set_status("Idle", "Stopped")
+            self._broadcast_status("Idle", "Stopped")
         else:
-            self.home_view.set_status("Idle")
+            self._broadcast_status("Idle")
 
     def _send_user_message(self, text: str) -> None:
         cleaned = (text or "").strip()
@@ -686,7 +784,7 @@ class RocketMainWindow(QMainWindow):
             self._interrupt_rocket("mic_off")
             if self.stt.is_listening:
                 self.stt.stop_listening()
-                self.home_view.set_listening_ui(False)
+                self._broadcast_listening(False)
             return
 
         if worker_busy and self._worker is not None:
@@ -697,9 +795,9 @@ class RocketMainWindow(QMainWindow):
         self.close_overlay()
         self.tools.web.reset_cancel()
         self.tts.stop()
-        self.home_view.append_message("user", cleaned)
-        self.home_view.set_busy(True)
-        self.home_view.set_status("Thinking", "Processing request...")
+        self._broadcast_append("user", cleaned)
+        self._broadcast_busy(True)
+        self._broadcast_status("Thinking", "Processing request...")
 
         worker = _AIWorker(self.ai_engine, cleaned, is_screen_look=False)
         self._worker = worker
@@ -711,7 +809,7 @@ class RocketMainWindow(QMainWindow):
 
     def _on_worker_status(self, worker: _AIWorker, status: str) -> None:
         if worker is self._worker and not worker.cancelled:
-            self.home_view.set_status("Executing", status)
+            self._broadcast_status("Executing", status)
 
     def _trigger_roast_mode(self) -> None:
         self._roast_mode = not self._roast_mode
@@ -719,6 +817,7 @@ class RocketMainWindow(QMainWindow):
         self.roast_btn.setProperty("active", "true" if self._roast_mode else "false")
         self._style_roast_micro_btn(self._roast_mode)
         self.home_view.commands_panel.set_weapons_armed(self._roast_mode)
+        self.holo_desktop_view.set_roast_active(self._roast_mode)
         self.weapons_view.refresh_status(self._roast_mode)
 
         if self._roast_mode:
@@ -731,7 +830,7 @@ class RocketMainWindow(QMainWindow):
             )
         else:
             self._interrupt_rocket("roast_off")
-            self.home_view.append_message(
+            self._broadcast_append(
                 "assistant",
                 "Roast mode disengaged. You survived—barely. Back to regular spicy genius mode.",
             )
@@ -747,9 +846,9 @@ class RocketMainWindow(QMainWindow):
         if ans != QMessageBox.Yes:
             return
         self.close_overlay()
-        self.home_view.append_message("user", "Look at my screen and tell me what you see.")
-        self.home_view.set_busy(True)
-        self.home_view.set_status("Executing", "Capturing & analyzing screen...")
+        self._broadcast_append("user", "Look at my screen and tell me what you see.")
+        self._broadcast_busy(True)
+        self._broadcast_status("Executing", "Capturing & analyzing screen...")
 
         worker = _AIWorker(
             self.ai_engine,
@@ -767,25 +866,25 @@ class RocketMainWindow(QMainWindow):
         if worker is not self._worker or worker.cancelled or getattr(resp, "cancelled", False):
             return
         self._worker = None
-        self.home_view.set_busy(False)
-        self.home_view.append_message("assistant", resp.text, tools=resp.used_tools)
+        self._broadcast_busy(False)
+        self._broadcast_append("assistant", resp.text, tools=resp.used_tools)
         self._refresh_footer_and_header()
 
         if self.config.settings.tts_enabled and self.tts.is_available and resp.text.strip():
-            self.home_view.set_status("Speaking", "Voice output active")
+            self._broadcast_status("Speaking", "Voice output active")
             self.tts.speak(resp.text)
             self._sync_voice_gate()
         elif resp.error:
             self._sync_voice_gate()
-            self.home_view.set_status("Error", resp.error[:80])
+            self._broadcast_status("Error", resp.error[:80])
         else:
             self._sync_voice_gate()
             if resp.used_tools:
-                self.home_view.set_status("Success", f"Completed ({', '.join(resp.used_tools[:2])})")
+                self._broadcast_status("Success", f"Completed ({', '.join(resp.used_tools[:2])})")
             elif self.stt.is_listening:
-                self.home_view.set_status("Listening", "Continuous voice active...")
+                self._broadcast_status("Listening", "Continuous voice active...")
             else:
-                self.home_view.set_status("Idle")
+                self._broadcast_status("Idle")
 
         v_act = getattr(resp, "vision_action", "")
         if v_act == "start":
@@ -859,6 +958,7 @@ class RocketMainWindow(QMainWindow):
     def _on_vision_state_changed(self, state: str, detail: str) -> None:
         q = self.vision_service.get_quality()
         self.home_view.set_vision_state(state, detail, quality=q)
+        self.holo_desktop_view.set_vision_state(state, detail, quality=q)
         if state == VISION_ACTIVE:
             self.header_vision_pill.setText("● LIVE VISION  ✕")
             self.header_vision_pill.setStyleSheet(
@@ -893,11 +993,13 @@ class RocketMainWindow(QMainWindow):
         priv = " • 🔒 Masked" if info.get("is_sensitive") else ""
         label = f"{src}" + (f" • {win[:28]}" if win else "") + (f" ({chg})" if chg not in ("", "steady", "initial") else "") + priv
         self.home_view.set_vision_activity(label)
+        self.holo_desktop_view.set_vision_activity(label)
 
     @Slot(str)
     def _on_vision_screen_event(self, summary: str) -> None:
         if summary:
             self.home_view.set_vision_activity(summary)
+            self.holo_desktop_view.set_vision_activity(summary)
 
     # --- Voice & Wake-Word Integration -------------------------------------------
 
@@ -908,23 +1010,34 @@ class RocketMainWindow(QMainWindow):
         )
 
         self.voice_bridge.speaking_changed.connect(self._on_speaking_changed)
-        self.voice_bridge.speech_viseme.connect(self.home_view.orb.set_speech_viseme)
+        self.voice_bridge.speech_viseme.connect(self._on_speech_viseme)
         self.voice_bridge.partial_text.connect(self._on_partial_voice_text)
         self.voice_bridge.final_text.connect(self._on_voice_final)
         self.voice_bridge.interrupt_requested.connect(self._on_voice_interrupt)
         self.voice_bridge.barge_in_speech.connect(self._on_barge_in_speech)
         self.voice_bridge.stt_unclear.connect(self._on_stt_unclear)
-        self.voice_bridge.audio_level.connect(self.home_view.set_audio_level)
+        self.voice_bridge.audio_level.connect(self._on_audio_level)
         self.voice_bridge.stt_error.connect(self._on_stt_error)
         self.voice_bridge.stt_stopped.connect(self._on_stt_stopped)
         self.voice_bridge.wake_detected.connect(self._on_wake_word_triggered)
         self.voice_bridge.wake_status.connect(lambda s: self.footer_mic.setText(s))
 
+    @Slot(float, float, float, float, float)
+    def _on_speech_viseme(self, oy: float, sx: float, th: float, pr: float, en: float) -> None:
+        self.home_view.orb.set_speech_viseme(oy, sx, th, pr, en)
+        self.holo_desktop_view.orb.set_speech_viseme(oy, sx, th, pr, en)
+
+    @Slot(float)
+    def _on_audio_level(self, lv: float) -> None:
+        self.home_view.set_audio_level(lv)
+        self.holo_desktop_view.set_audio_level(lv)
+
     @Slot(str)
     def _on_partial_voice_text(self, text: str) -> None:
         cleaned = (text or "").strip()
-        self.home_view.transcript_preview.setText(f'Hearing: "{cleaned}"' if cleaned else "")
-        self.home_view.transcript_preview.setVisible(bool(cleaned))
+        for view in (self.home_view, self.holo_desktop_view):
+            view.transcript_preview.setText(f'Hearing: "{cleaned}"' if cleaned else "")
+            view.transcript_preview.setVisible(bool(cleaned))
         if cleaned:
             self.home_view.listening_panel.set_mode("LISTENING", cleaned)
 
@@ -937,39 +1050,40 @@ class RocketMainWindow(QMainWindow):
         self._interrupt_rocket(f"barge_speech:{partial_text}", suppress_cooldown=True)
         cleaned = (partial_text or "").strip()
         if cleaned:
-            self.home_view.transcript_preview.setText(f'Hearing: "{cleaned}"')
-            self.home_view.transcript_preview.setVisible(True)
+            for view in (self.home_view, self.holo_desktop_view):
+                view.transcript_preview.setText(f'Hearing: "{cleaned}"')
+                view.transcript_preview.setVisible(True)
 
     @Slot(str)
     def _on_stt_unclear(self, raw_guess: str) -> None:
         msg = "Didn't quite catch that clearly—mind repeating it, boss?"
-        self.home_view.set_status("Listening", "Say that again cleanly...")
-        self.home_view.append_message("assistant", msg)
+        self._broadcast_status("Listening", "Say that again cleanly...")
+        self._broadcast_append("assistant", msg)
         if self.config.settings.tts_enabled and self.tts.is_available:
             self.tts.speak(msg)
 
     @Slot(bool)
     def _on_speaking_changed(self, speaking: bool) -> None:
-        self.home_view.set_speaking_ui(speaking)
+        self._broadcast_speaking(speaking)
         worker_busy = bool(self._worker and self._worker.isRunning() and not self._worker.cancelled)
         self._sync_voice_gate()
         if speaking:
-            self.home_view.set_status("Speaking")
+            self._broadcast_status("Speaking")
         elif not worker_busy:
             if self.stt.is_listening:
-                self.home_view.set_status("Listening", "Continuous voice active...")
+                self._broadcast_status("Listening", "Continuous voice active...")
             else:
-                self.home_view.set_status("Idle")
+                self._broadcast_status("Idle")
 
     def _toggle_mic_listening(self) -> None:
         if self.stt.is_listening:
             self.stt.stop_listening()
-            self.home_view.set_listening_ui(False)
+            self._broadcast_listening(False)
             self._sync_voice_gate()
             return
 
         if not self.stt.is_model_available():
-            self.home_view.set_listening_ui(False)
+            self._broadcast_listening(False)
             ans = QMessageBox.question(
                 self,
                 "Offline Speech Model Required",
@@ -983,8 +1097,8 @@ class RocketMainWindow(QMainWindow):
 
         self.tts.stop()
         self.wake_listener.set_paused(True)
-        self.home_view.set_listening_ui(True)
-        self.home_view.set_status("Listening", "Continuous voice active...")
+        self._broadcast_listening(True)
+        self._broadcast_status("Listening", "Continuous voice active...")
         self.footer_mic.setText("Mic: Listening (Continuous)")
 
         self.stt.start_listening(
@@ -1011,7 +1125,7 @@ class RocketMainWindow(QMainWindow):
             self._interrupt_rocket("voice_final_stop")
             return
         if is_stop_command(cleaned) and not self.tts.is_speaking and not worker_busy and not scroll_busy:
-            self.home_view.set_status("Listening", "Stopped.")
+            self._broadcast_status("Listening", "Stopped.")
             return
         self._send_user_message(cleaned)
 
@@ -1021,10 +1135,10 @@ class RocketMainWindow(QMainWindow):
 
     @Slot()
     def _on_stt_stopped(self) -> None:
-        self.home_view.set_listening_ui(False)
+        self._broadcast_listening(False)
         self.wake_listener.set_paused(False)
         if not self.tts.is_speaking and not (self._worker and self._worker.isRunning()):
-            self.home_view.set_status("Idle")
+            self._broadcast_status("Idle")
         self._refresh_footer_and_header()
 
     def _sync_wake_word(self) -> None:
@@ -1048,6 +1162,7 @@ class RocketMainWindow(QMainWindow):
         self.vision_service.stop()
         self.tools.screen_inspector.close()
         self.home_view.cleanup()
+        self.holo_desktop_view.cleanup()
         self.wake_listener.stop()
         self.stt.stop_listening()
         self.tts.shutdown()

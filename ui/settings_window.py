@@ -112,6 +112,7 @@ class SettingsView(QWidget):
 
     settings_applied = Signal()
     theme_changed = Signal(str)
+    interface_style_changed = Signal(str)
     visual_quality_changed = Signal(str)
     history_cleared = Signal()
 
@@ -162,7 +163,7 @@ class SettingsView(QWidget):
         self.tabs = QTabWidget()
         self.tabs.addTab(self._build_ai_tab(), "AI Brain")
         self.tabs.addTab(self._build_voice_tab(), "Voice && Speech")
-        self.tabs.addTab(self._build_system_tab(), "Theme && Windows")
+        self.tabs.addTab(self._build_system_tab(), "Appearance && Windows")
         self.tabs.addTab(self._build_permissions_tab(), "Permissions && Folders")
         self.tabs.addTab(self._build_memory_tab(), "Memory && History")
         root.addWidget(self.tabs, 1)
@@ -447,25 +448,39 @@ class SettingsView(QWidget):
         self.vosk_status_lbl.setStyleSheet("color: #FF4D6D;")
         self.vosk_status_lbl.setText(f"Download failed: {err}")
 
-    # --- Tab 3: Theme & Windows --------------------------------------------------
+    # --- Tab 3: Appearance & Windows ---------------------------------------------
 
     def _build_system_tab(self) -> QWidget:
         w = QWidget()
         lay = QVBoxLayout(w)
-        form = QFormLayout()
-        form.setSpacing(12)
+        lay.setSpacing(12)
+
+        appearance_box = QGroupBox("Appearance")
+        a_form = QFormLayout(appearance_box)
+        a_form.setSpacing(10)
+
+        self.interface_style_combo = QComboBox()
+        self.interface_style_combo.addItem("Original Interface (Default)", "original")
+        self.interface_style_combo.addItem("Rocket Holographic Desktop", "holographic_desktop")
+        self.interface_style_combo.currentIndexChanged.connect(self._on_interface_style_selected)
+        a_form.addRow("Interface Style:", self.interface_style_combo)
 
         self.theme_combo = QComboBox()
         self.theme_combo.addItem("Rocket Tactical Cyan (Default)", "rocket_cyber_cyan")
         self.theme_combo.addItem("Electric Blue Ops", "nebula_blue")
         self.theme_combo.addItem("Rocket Crimson Alert", "goat_crimson")
-        form.addRow("Interface Theme:", self.theme_combo)
+        a_form.addRow("Color Palette:", self.theme_combo)
 
         self.quality_combo = QComboBox()
         self.quality_combo.addItem("Low (Lowest CPU / GPU usage)", "low")
         self.quality_combo.addItem("Balanced (Default - Smooth HUD)", "balanced")
         self.quality_combo.addItem("High (Full Cinematic Lighting)", "high")
-        form.addRow("Visual Quality:", self.quality_combo)
+        a_form.addRow("Visual Quality:", self.quality_combo)
+        lay.addWidget(appearance_box)
+
+        win_box = QGroupBox("Windows && Desktop Telemetry")
+        form = QFormLayout(win_box)
+        form.setSpacing(10)
 
         self.startup_chk = QCheckBox("Launch Rocket Raccoon automatically when Windows starts")
         form.addRow("Windows Startup:", self.startup_chk)
@@ -477,9 +492,18 @@ class SettingsView(QWidget):
         self.location_city_edit.setPlaceholderText("Optional city label (e.g., New York, US)")
         form.addRow("Location Label:", self.location_city_edit)
 
-        lay.addLayout(form)
+        lay.addWidget(win_box)
         lay.addStretch(1)
         return w
+
+    def _on_interface_style_selected(self) -> None:
+        style = str(self.interface_style_combo.currentData() or "original")
+        if style not in ("original", "holographic_desktop"):
+            style = "original"
+        if style != getattr(self.config.settings, "interface_style", "original"):
+            self.config.settings.interface_style = style
+            self.config.save_settings()
+            self.interface_style_changed.emit(style)
 
     # --- Tab 4: Permissions & Folders --------------------------------------------
 
@@ -671,6 +695,11 @@ class SettingsView(QWidget):
         self.wake_phrase_edit.setText(s.wake_word)
         self._refresh_vosk_status()
 
+        is_idx = self.interface_style_combo.findData(getattr(s, "interface_style", "original"))
+        self.interface_style_combo.blockSignals(True)
+        self.interface_style_combo.setCurrentIndex(is_idx if is_idx >= 0 else 0)
+        self.interface_style_combo.blockSignals(False)
+
         t_idx = self.theme_combo.findData(s.theme)
         self.theme_combo.setCurrentIndex(t_idx if t_idx >= 0 else 0)
         q_idx = self.quality_combo.findData(getattr(s, "visual_quality", "balanced"))
@@ -722,6 +751,12 @@ class SettingsView(QWidget):
         s.wake_word_enabled = self.wake_enabled_chk.isChecked()
         s.wake_word = self.wake_phrase_edit.text().strip() or "hey rocket"
 
+        new_style = str(self.interface_style_combo.currentData() or "original")
+        if new_style not in ("original", "holographic_desktop"):
+            new_style = "original"
+        style_updated = new_style != getattr(s, "interface_style", "original")
+        s.interface_style = new_style
+
         new_theme = str(self.theme_combo.currentData() or "rocket_cyber_cyan")
         theme_updated = new_theme != s.theme
         s.theme = new_theme
@@ -755,6 +790,8 @@ class SettingsView(QWidget):
         self.config.save_settings()
         self.tts.configure(rate=s.tts_rate, volume=s.tts_volume, voice_id=s.tts_voice_id)
 
+        if style_updated:
+            self.interface_style_changed.emit(new_style)
         if theme_updated:
             self.theme_changed.emit(new_theme)
         if quality_updated:

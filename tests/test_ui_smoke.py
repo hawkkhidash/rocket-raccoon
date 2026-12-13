@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import tempfile
@@ -170,6 +171,116 @@ class RocketUISmokeTest(unittest.TestCase):
 
             win.close()
             app.processEvents()
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_interface_style_persistence_and_live_switching(self) -> None:
+        """Verify fresh-install default, corrupted fallback, live non-disruptive switching & restart restore."""
+        app = QApplication.instance() or QApplication([])
+        tmp = Path(tempfile.mkdtemp(prefix="rocket_holo_ui_"))
+        try:
+            def _make_win(cfg: ConfigManager):
+                mem = MemoryStore(cfg.db_path)
+                conv = ConversationManager(mem)
+                pers = PersonalityEngine()
+                reg = ToolRegistry(cfg, mem)
+                ai = AIEngine(cfg, mem, conv, pers, reg)
+                tts = TextToSpeechEngine()
+                stt = SpeechToTextEngine(cfg)
+                wake = WakeWordListener(cfg, stt)
+                w = RocketMainWindow(
+                    config=cfg,
+                    memory=mem,
+                    conversation=conv,
+                    personality=pers,
+                    tools=reg,
+                    ai_engine=ai,
+                    tts=tts,
+                    stt=stt,
+                    wake_listener=wake,
+                )
+                return w
+
+            # 1. Fresh install defaults cleanly to Original Interface
+            cfg1 = ConfigManager(app_root=tmp)
+            self.assertEqual(cfg1.settings.interface_style, "original")
+            w1 = _make_win(cfg1)
+            w1.show()
+            app.processEvents()
+            self.assertEqual(w1.interface_stack.currentIndex(), 0)
+            self.assertTrue(w1.header_bar.isVisible())
+            self.assertEqual(w1.settings_view.interface_style_combo.currentData(), "original")
+            self.assertTrue(w1.home_view.orb._timer.isActive())
+            self.assertFalse(w1.holo_desktop_view.orb._timer.isActive())
+
+            # Seed conversation state before switching
+            w1._broadcast_append("user", "Status check")
+            w1._broadcast_append("assistant", "All systems nominal, boss.")
+            app.processEvents()
+
+            # 2. Select Rocket Holographic Desktop via Settings Appearance dropdown -> immediate switch + persist
+            idx_holo = w1.settings_view.interface_style_combo.findData("holographic_desktop")
+            self.assertGreaterEqual(idx_holo, 0)
+            w1.settings_view.interface_style_combo.setCurrentIndex(idx_holo)
+            app.processEvents()
+
+            self.assertEqual(w1.interface_stack.currentIndex(), 1)
+            self.assertFalse(w1.header_bar.isVisible())
+            self.assertFalse(w1.home_view.orb._timer.isActive())
+            self.assertTrue(w1.holo_desktop_view.orb._timer.isActive())
+            self.assertEqual(cfg1.settings.interface_style, "holographic_desktop")
+            # Conversation content stays intact across switch
+            self.assertIn("All systems nominal", w1.holo_desktop_view.current_response_label.text())
+
+            # Exercise Holographic Desktop states, Viseme sync, taskbar & left desktop icons
+            w1.holo_desktop_view.set_status("Speaking")
+            w1.holo_desktop_view.orb.set_speech_viseme(0.85, 0.1, 0.4, 0.0, 0.9)
+            for _ in range(4):
+                w1.holo_desktop_view.orb._tick()
+            self.assertGreater(w1.holo_desktop_view.orb._mouth_open, 0.45)
+            self.assertEqual(len(w1.holo_desktop_view.LEFT_ICONS), 8)
+            for rw, rh in [(1920, 1080), (1366, 768), (1024, 600)]:
+                w1.resize(rw, rh)
+                app.processEvents()
+                self.assertTrue(w1.holo_desktop_view.taskbar.isVisible())
+                self.assertLessEqual(
+                    w1.holo_desktop_view.taskbar.geometry().bottom(),
+                    w1.holo_desktop_view.height(),
+                )
+            w1.close()
+            app.processEvents()
+
+            # 3. Simulate app restart -> Rocket Holographic Desktop is restored automatically
+            cfg2 = ConfigManager(app_root=tmp)
+            self.assertEqual(cfg2.settings.interface_style, "holographic_desktop")
+            w2 = _make_win(cfg2)
+            w2.show()
+            app.processEvents()
+            self.assertEqual(w2.interface_stack.currentIndex(), 1)
+            self.assertEqual(w2.settings_view.interface_style_combo.currentData(), "holographic_desktop")
+
+            # 4. Switch back to Original Interface via Settings -> switches & persists cleanly
+            idx_orig = w2.settings_view.interface_style_combo.findData("original")
+            w2.settings_view.interface_style_combo.setCurrentIndex(idx_orig)
+            app.processEvents()
+            self.assertEqual(w2.interface_stack.currentIndex(), 0)
+            self.assertTrue(w2.header_bar.isVisible())
+            w2.close()
+            app.processEvents()
+
+            cfg3 = ConfigManager(app_root=tmp)
+            self.assertEqual(cfg3.settings.interface_style, "original")
+
+            # 5. Corrupted/invalid interface_style in settings.json safely falls back to original
+            raw = json.loads(cfg3.settings_path.read_text(encoding="utf-8"))
+            raw["interface_style"] = "broken_unknown_theme"
+            cfg3.settings_path.write_text(json.dumps(raw), encoding="utf-8")
+            cfg4 = ConfigManager(app_root=tmp)
+            self.assertEqual(cfg4.settings.interface_style, "original")
+
+            cfg4.settings_path.write_text("{corrupt_json", encoding="utf-8")
+            cfg5 = ConfigManager(app_root=tmp)
+            self.assertEqual(cfg5.settings.interface_style, "original")
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 

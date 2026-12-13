@@ -291,6 +291,7 @@ class AppSettings:
     vosk_model_path: str = ""
 
     # System & UI
+    interface_style: str = "original"  # original | holographic_desktop
     theme: str = "rocket_cyber_cyan"  # rocket_cyber_cyan | nebula_blue | goat_crimson
     visual_quality: str = "balanced"  # low | balanced | high
     start_with_windows: bool = False
@@ -391,6 +392,8 @@ class ConfigManager:
         defaults.sarcasm_level = "spicy"
         if defaults.theme in ("cyber_orange", ""):
             defaults.theme = "goat_crimson"
+        if getattr(defaults, "interface_style", "") not in ("original", "holographic_desktop"):
+            defaults.interface_style = "original"
 
         return defaults
 
