@@ -290,6 +290,49 @@ class RocketUISmokeTest(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_realistic_lipsync_emotions_and_idle_closure(self) -> None:
+        from PySide6.QtWidgets import QApplication
+        from ui.holographic_desktop import HolographicDesktopStage
+        from ui.orb_widget import AssistantOrbWidget
+        from voice.text_to_speech import classify_speech_emotion
+
+        app = QApplication.instance() or QApplication([])
+        self.assertEqual(classify_speech_emotion("Hahaha, that was hilarious!"), "laughing")
+        self.assertEqual(classify_speech_emotion("Oh, brilliant. Obviously genius."), "sarcastic")
+        self.assertEqual(classify_speech_emotion("Something's broken and crashed!"), "angry")
+        self.assertEqual(classify_speech_emotion("Boom! Nailed it!"), "excited")
+        self.assertEqual(classify_speech_emotion("Wait, which one do you mean?"), "confused")
+
+        for widget in (AssistantOrbWidget(), HolographicDesktopStage()):
+            widget.resize(420, 420)
+            widget.set_state("Idle")
+            for _ in range(10):
+                widget._tick()
+            self.assertEqual(widget._mouth_open, 0.0)
+
+            widget.set_state("Speaking")
+            widget.set_emotion("sarcastic")
+            # A-wide viseme
+            widget.set_speech_viseme(0.94, 0.06, 0.35, 0.0, 1.0)
+            for _ in range(4):
+                widget._tick()
+            self.assertGreater(widget._mouth_open, 0.70)
+
+            # Closed M/B/P viseme
+            widget.set_speech_viseme(0.0, -0.08, 0.0, 1.0, 0.42)
+            for _ in range(6):
+                widget._tick()
+            self.assertLess(widget._mouth_open, 0.12)
+            self.assertGreater(widget._pressed, 0.65)
+
+            # Stop speaking -> returns cleanly to closed idle
+            widget.set_state("Idle")
+            for _ in range(12):
+                widget._tick()
+            self.assertEqual(widget._mouth_open, 0.0)
+            widget.close()
+        app.processEvents()
+
 
 if __name__ == "__main__":
     unittest.main()

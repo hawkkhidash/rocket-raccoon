@@ -37,6 +37,28 @@ _VISEME_MAP: dict[int, tuple[float, float, float, float, float]] = {
 }
 
 
+def classify_speech_emotion(text: str) -> str:
+    """Classify Rocket's facial emotion from the spoken line for synchronized expressions."""
+    low = (text or "").strip().lower()
+    if not low:
+        return "normal"
+    if re.search(r"\b((?:ha){2,}h?|(?:he){2,}h?|bwahaha|lol|rofl)\b", low):
+        return "laughing"
+    if any(k in low for k in ("sigh", "*sigh*", "ugh", "great, another")):
+        return "sigh"
+    if any(k in low for k in ("whoa", "wait what", "what the", "no way")):
+        return "surprised"
+    if any(k in low for k in ("broken", "malfunction", "error", "failed", "not my fault", "annoyed", "crashed")):
+        return "angry"
+    if any(k in low for k in ("brilliant", "obviously", "genius", "fantastic", "seriously", "potatoes", "surviving five minutes")):
+        return "sarcastic"
+    if "?" in low and any(k in low for k in ("wait", "huh", "which", "confused", "mean")):
+        return "confused"
+    if "!" in low and any(k in low for k in ("boom", "nailed", "awesome", "easy", "done", "online", "love it")):
+        return "excited"
+    return "normal"
+
+
 def clean_text_for_speech(text: str) -> str:
     """Strip markdown symbols and URLs so TTS sounds natural."""
     s = re.sub(r"```[\s\S]*?```", " code snippet omitted. ", text)
@@ -94,6 +116,7 @@ class TextToSpeechEngine:
         self._on_speaking_changed: Callable[[bool], None] | None = None
         self._on_mouth_updated: Callable[[float, float], None] | None = None
         self._on_viseme_updated: Callable[[float, float, float, float, float], None] | None = None
+        self._on_emotion_changed: Callable[[str], None] | None = None
         self._available = False
         self._voices_cache: list[dict[str, str]] = []
         self._ready_event = threading.Event()
@@ -121,6 +144,16 @@ class TextToSpeechEngine:
 
     def set_viseme_callback(self, cb: Callable[[float, float, float, float, float], None] | None) -> None:
         self._on_viseme_updated = cb
+
+    def set_emotion_callback(self, cb: Callable[[str], None] | None) -> None:
+        self._on_emotion_changed = cb
+
+    def _emit_emotion(self, emotion: str) -> None:
+        if self._on_emotion_changed:
+            try:
+                self._on_emotion_changed(emotion)
+            except Exception:
+                pass
 
     def list_voices(self) -> list[dict[str, str]]:
         return list(self._voices_cache)
@@ -217,6 +250,7 @@ class TextToSpeechEngine:
 
                 def OnEndStream(self, stream_num, stream_pos):
                     engine_ref._emit_mouth(0.0, 0.0, 0.0, 0.0, 0.0)
+                    engine_ref._emit_emotion("neutral")
 
             try:
                 event_sink = win32com.client.WithEvents(voice, _SAPISink)
@@ -249,7 +283,7 @@ class TextToSpeechEngine:
                         pythoncom.PumpWaitingMessages()
                     except Exception:
                         pass
-                wait_timeout = 0.010 if self._speaking else 0.05
+                wait_timeout = 0.008 if self._speaking else 0.045
                 try:
                     cmd, payload = self._queue.get(timeout=wait_timeout)
                 except queue.Empty:
@@ -261,6 +295,8 @@ class TextToSpeechEngine:
                     # Poll SAPI RunningState (1 = done, 2 = speaking)
                     try:
                         if self._speaking and voice.Status.RunningState == 1:
+                            self._emit_mouth(0.0, 0.0, 0.0, 0.0, 0.0)
+                            self._emit_emotion("neutral")
                             self._emit_speaking(False)
                     except Exception:
                         self._emit_speaking(False)
@@ -312,6 +348,7 @@ class TextToSpeechEngine:
                                     break
                         if gen != self._speak_generation:
                             continue
+                        self._emit_emotion(classify_speech_emotion(str(speech_text)))
                         self._emit_speaking(True)
                         sapi_xml = build_expressive_sapi_xml(str(speech_text))
                         try:

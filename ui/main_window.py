@@ -51,6 +51,7 @@ class _VoiceBridge(QObject):
     interrupt_requested = Signal(str)
     barge_in_speech = Signal(str)
     speech_viseme = Signal(float, float, float, float, float)
+    speech_emotion = Signal(str)
     stt_unclear = Signal(str)
     audio_level = Signal(float)
     stt_error = Signal(str)
@@ -1022,9 +1023,11 @@ class RocketMainWindow(QMainWindow):
         self.tts.set_viseme_callback(
             lambda oy, sx, th, pr, en: self.voice_bridge.speech_viseme.emit(oy, sx, th, pr, en)
         )
+        self.tts.set_emotion_callback(lambda emo: self.voice_bridge.speech_emotion.emit(emo))
 
         self.voice_bridge.speaking_changed.connect(self._on_speaking_changed)
         self.voice_bridge.speech_viseme.connect(self._on_speech_viseme)
+        self.voice_bridge.speech_emotion.connect(self._on_speech_emotion)
         self.voice_bridge.partial_text.connect(self._on_partial_voice_text)
         self.voice_bridge.final_text.connect(self._on_voice_final)
         self.voice_bridge.interrupt_requested.connect(self._on_voice_interrupt)
@@ -1040,6 +1043,11 @@ class RocketMainWindow(QMainWindow):
     def _on_speech_viseme(self, oy: float, sx: float, th: float, pr: float, en: float) -> None:
         self.home_view.orb.set_speech_viseme(oy, sx, th, pr, en)
         self.holo_desktop_view.orb.set_speech_viseme(oy, sx, th, pr, en)
+
+    @Slot(str)
+    def _on_speech_emotion(self, emotion: str) -> None:
+        self.home_view.orb.set_emotion(emotion)
+        self.holo_desktop_view.orb.set_emotion(emotion)
 
     @Slot(float)
     def _on_audio_level(self, lv: float) -> None:

@@ -85,6 +85,12 @@ class HolographicDesktopStage(QWidget):
         self._next_blink_at = now_t + random.uniform(2.8, 5.2)
         self._blink_started_at = 0.0
         self._blink = 0.0
+        self._emotion = "neutral"
+        self._head_tilt_deg = 0.0
+        self._gaze_dx = 0.0
+        self._gaze_dy = 0.0
+        self._next_glance_at = now_t + random.uniform(2.6, 5.2)
+        self._glance_target = (0.0, 0.0)
 
         self._exec_burst = 0.0
         self._error_pulse = 0.0
@@ -138,7 +144,7 @@ class HolographicDesktopStage(QWidget):
         elif self._quality == "high":
             interval = 26 if self._state == "Speaking" else 34
         else:
-            interval = 34 if self._state == "Speaking" else 44
+            interval = 22 if self._state == "Speaking" else 34
         self._timer.start(interval)
 
     def showEvent(self, event) -> None:  # noqa: N802
@@ -180,6 +186,11 @@ class HolographicDesktopStage(QWidget):
     def set_audio_level(self, level: float) -> None:
         self._audio_level = max(0.0, min(1.0, float(level)))
 
+    def set_emotion(self, emotion: str) -> None:
+        self._emotion = (emotion or "neutral").strip().lower()
+        if self.isVisible():
+            self.update()
+
     def set_speech_viseme(
         self,
         open_y: float,
@@ -212,8 +223,9 @@ class HolographicDesktopStage(QWidget):
             self._blink = 0.0
 
         if self._state == "Speaking":
-            step = 0.18
-            if (now - self._last_viseme_at) <= 0.32:
+            step = 0.14
+            since_v = now - self._last_viseme_at
+            if since_v <= 0.22:
                 mt, st, tt, pt, et = (
                     self._mouth_target,
                     self._spread_target,
@@ -221,26 +233,36 @@ class HolographicDesktopStage(QWidget):
                     self._pressed_target,
                     self._speech_energy_target,
                 )
+            elif since_v <= 0.45:
+                mt, st, tt, pt, et = 0.05, 0.0, 0.0, 0.0, 0.18
             else:
-                mt = 0.14 + 0.56 * abs(math.sin(self._phase * 2.5))
-                st = 0.22 * math.sin(self._phase * 1.9)
-                tt = 0.42 if mt > 0.25 else 0.1
-                pt = 0.0
-                et = 0.45 + 0.45 * mt
-            self._mouth_open += (mt - self._mouth_open) * 0.70
+                mt, st, tt, pt, et = 0.0, 0.0, 0.0, 0.0, 0.05
+            self._mouth_open += (mt - self._mouth_open) * 0.72
             self._spread_x += (st - self._spread_x) * 0.65
-            self._teeth += (tt - self._teeth) * 0.65
-            self._pressed += (pt - self._pressed) * 0.65
+            self._teeth += (tt - self._teeth) * 0.68
+            self._pressed += (pt - self._pressed) * 0.72
             self._speech_energy += (et - self._speech_energy) * 0.55
             target_light = 0.78 + 0.22 * self._speech_energy
         else:
-            self._mouth_open *= 0.55
-            self._spread_x *= 0.55
-            self._teeth *= 0.55
-            self._pressed *= 0.55
-            self._speech_energy *= 0.60
-            step = 0.075 if self._state in ("Thinking", "Executing") else (0.05 if self._state == "Listening" else 0.025)
+            self._mouth_open *= 0.50
+            self._spread_x *= 0.50
+            self._teeth *= 0.50
+            self._pressed *= 0.50
+            self._speech_energy *= 0.50
+            if self._mouth_open < 0.01:
+                self._mouth_open = 0.0
+            step = 0.065 if self._state in ("Thinking", "Executing") else (0.045 if self._state == "Listening" else 0.025)
             target_light = 0.70 if self._state == "Listening" else (0.60 if self._state in ("Thinking", "Executing") else 0.46)
+
+        if now >= self._next_glance_at:
+            self._glance_target = (random.uniform(-1.1, 1.1), random.uniform(-0.6, 0.5)) if self._state in ("Idle", "Speaking") else (0.0, 0.0)
+            self._next_glance_at = now + random.uniform(2.6, 5.2)
+
+        emo = self._emotion if self._state == "Speaking" else "neutral"
+        tgt_tilt = 2.0 if emo == "confused" else (1.1 if emo == "sarcastic" else (0.6 * math.sin(self._phase * 0.9) if self._state == "Speaking" else 0.3 * math.sin(self._phase * 0.35)))
+        self._head_tilt_deg += (tgt_tilt - self._head_tilt_deg) * 0.15
+        self._gaze_dx += (self._glance_target[0] - self._gaze_dx) * 0.18
+        self._gaze_dy += (self._glance_target[1] - self._gaze_dy) * 0.18
 
         self._light_energy += (target_light - self._light_energy) * 0.20
         self._exec_burst *= 0.85
@@ -431,7 +453,13 @@ class HolographicDesktopStage(QWidget):
                 p.drawEllipse(QPointF(bx, by), br * 0.42, br * 0.42)
 
         if not self._sprite_rect.isNull():
+            p.save()
+            pivot = QPointF(self._sprite_rect.center().x(), self._sprite_rect.y() + self._sprite_rect.height() * 0.38)
+            p.translate(pivot)
+            p.rotate(self._head_tilt_deg * 0.35)
+            p.translate(-pivot.x(), -pivot.y())
             self._paint_face_motion(p, self._sprite_rect)
+            p.restore()
 
     def _paint_face_motion(self, p: QPainter, sr: QRectF) -> None:
         sw, sh = sr.width(), sr.height()
@@ -449,17 +477,23 @@ class HolographicDesktopStage(QWidget):
                 p.drawEllipse(QPointF(ex, ey - eye_ry * 0.15), eye_rx * 1.1, max(1.5, eye_ry * 1.85 * self._blink))
 
         mx, my = sx0 + self._FB_MOUTH[0] * sw, sy0 + self._FB_MOUTH[1] * sh
-        if self._mouth_open > 0.03:
-            jaw_drop = self._mouth_open * sh * 0.020
-            cav_rx = sw * max(0.018, 0.034 * (1.0 + 0.30 * self._spread_x))
-            cav_ry = max(1.5, jaw_drop * 0.72)
+        if self._pressed > 0.20 and self._mouth_open < 0.14:
+            p.setPen(QPen(QColor(3, 18, 44, int(200 * self._pressed)), 2.0, Qt.SolidLine, Qt.RoundCap))
+            hw = sw * 0.034
+            p.drawLine(QPointF(mx - hw, my + 0.8), QPointF(mx + hw, my + 0.8))
+        elif self._mouth_open > 0.02:
+            jaw_drop = self._mouth_open * sh * 0.022
+            round_f = max(0.0, -self._spread_x)
+            wide_f = max(0.0, self._spread_x)
+            cav_rx = sw * max(0.017, 0.034 * (1.0 + 0.36 * wide_f - 0.34 * round_f))
+            cav_ry = max(1.5, jaw_drop * (0.70 + 0.22 * round_f))
             p.setPen(Qt.NoPen)
-            p.setBrush(QColor(2, 14, 38, 240))
+            p.setBrush(QColor(2, 14, 38, 244))
             p.drawEllipse(QPointF(mx, my + jaw_drop * 0.32), cav_rx, cav_ry)
-            if self._teeth > 0.25 and self._mouth_open > 0.12:
-                tw = cav_rx * 1.2
+            if self._teeth > 0.22 and self._mouth_open > 0.10:
+                tw = cav_rx * 1.24
                 th = max(1.2, min(cav_ry * 0.5, sh * 0.005 * self._teeth))
-                p.setBrush(QColor(185, 248, 255, 210))
+                p.setBrush(QColor(185, 248, 255, 215))
                 p.drawRoundedRect(QRectF(mx - tw * 0.5, my + jaw_drop * 0.06, tw, th), 1.5, 1.5)
 
 
