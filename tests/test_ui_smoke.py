@@ -207,11 +207,20 @@ class RocketUISmokeTest(unittest.TestCase):
             w1 = _make_win(cfg1)
             w1.show()
             app.processEvents()
-            self.assertEqual(w1.interface_stack.currentIndex(), 0)
-            self.assertTrue(w1.header_bar.isVisible())
+            self.assertTrue(w1.isVisible())
+            self.assertFalse(w1.holo_desktop_view.isVisible())
             self.assertEqual(w1.settings_view.interface_style_combo.currentData(), "original")
             self.assertTrue(w1.home_view.orb._timer.isActive())
             self.assertFalse(w1.holo_desktop_view.orb._timer.isActive())
+
+            # Verify transparent overlay window flags & genuine alpha transparency (no fake desktop chrome)
+            from PySide6.QtCore import Qt as _Qt
+            holo = w1.holo_desktop_view
+            self.assertTrue(holo.testAttribute(_Qt.WA_TranslucentBackground))
+            self.assertTrue(bool(holo.windowFlags() & _Qt.FramelessWindowHint))
+            self.assertFalse(hasattr(holo, "taskbar"))
+            self.assertFalse(hasattr(holo, "LEFT_ICONS"))
+            self.assertFalse(holo.hover_controls.isVisible())
 
             # Seed conversation state before switching
             w1._broadcast_append("user", "Status check")
@@ -224,29 +233,25 @@ class RocketUISmokeTest(unittest.TestCase):
             w1.settings_view.interface_style_combo.setCurrentIndex(idx_holo)
             app.processEvents()
 
-            self.assertEqual(w1.interface_stack.currentIndex(), 1)
-            self.assertFalse(w1.header_bar.isVisible())
+            self.assertFalse(w1.isVisible())
+            self.assertTrue(holo.isVisible())
             self.assertFalse(w1.home_view.orb._timer.isActive())
-            self.assertTrue(w1.holo_desktop_view.orb._timer.isActive())
+            self.assertTrue(holo.orb._timer.isActive())
             self.assertEqual(cfg1.settings.interface_style, "holographic_desktop")
             # Conversation content stays intact across switch
-            self.assertIn("All systems nominal", w1.holo_desktop_view.current_response_label.text())
+            self.assertIn("All systems nominal", holo.current_response_label.text())
 
-            # Exercise Holographic Desktop states, Viseme sync, taskbar & left desktop icons
-            w1.holo_desktop_view.set_status("Speaking")
-            w1.holo_desktop_view.orb.set_speech_viseme(0.85, 0.1, 0.4, 0.0, 0.9)
+            # Verify corner pixel of transparent overlay has alpha == 0
+            snap_img = holo.grab().toImage()
+            self.assertEqual(snap_img.pixelColor(2, 2).alpha(), 0)
+            self.assertGreater(snap_img.pixelColor(snap_img.width() // 2, snap_img.height() // 2).alpha(), 180)
+
+            # Exercise Holographic Desktop states & Viseme sync
+            holo.set_status("Speaking")
+            holo.orb.set_speech_viseme(0.85, 0.1, 0.4, 0.0, 0.9)
             for _ in range(4):
-                w1.holo_desktop_view.orb._tick()
-            self.assertGreater(w1.holo_desktop_view.orb._mouth_open, 0.45)
-            self.assertEqual(len(w1.holo_desktop_view.LEFT_ICONS), 8)
-            for rw, rh in [(1920, 1080), (1366, 768), (1024, 600)]:
-                w1.resize(rw, rh)
-                app.processEvents()
-                self.assertTrue(w1.holo_desktop_view.taskbar.isVisible())
-                self.assertLessEqual(
-                    w1.holo_desktop_view.taskbar.geometry().bottom(),
-                    w1.holo_desktop_view.height(),
-                )
+                holo.orb._tick()
+            self.assertGreater(holo.orb._mouth_open, 0.45)
             w1.close()
             app.processEvents()
 
@@ -256,15 +261,16 @@ class RocketUISmokeTest(unittest.TestCase):
             w2 = _make_win(cfg2)
             w2.show()
             app.processEvents()
-            self.assertEqual(w2.interface_stack.currentIndex(), 1)
+            self.assertFalse(w2.isVisible())
+            self.assertTrue(w2.holo_desktop_view.isVisible())
             self.assertEqual(w2.settings_view.interface_style_combo.currentData(), "holographic_desktop")
 
             # 4. Switch back to Original Interface via Settings -> switches & persists cleanly
             idx_orig = w2.settings_view.interface_style_combo.findData("original")
             w2.settings_view.interface_style_combo.setCurrentIndex(idx_orig)
             app.processEvents()
-            self.assertEqual(w2.interface_stack.currentIndex(), 0)
-            self.assertTrue(w2.header_bar.isVisible())
+            self.assertTrue(w2.isVisible())
+            self.assertFalse(w2.holo_desktop_view.isVisible())
             w2.close()
             app.processEvents()
 

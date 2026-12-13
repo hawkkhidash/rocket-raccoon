@@ -31,7 +31,7 @@ from ui.chat_history_view import ChatHistoryView
 from ui.chat_widget import HomeChatWidget
 from ui.confirm_dialog import ConfirmationBridge
 from ui.file_manager_view import FileManagerView
-from ui.holographic_desktop import HolographicDesktopWidget
+from ui.holographic_desktop import HolographicDesktopWindow
 from ui.hud_widgets import CommandStageBackdrop, TacticalMicroStatusPill, make_tactical_icon
 from ui.pc_info_view import PCInfoView
 from ui.settings_window import SettingsView
@@ -208,6 +208,8 @@ class RocketMainWindow(QMainWindow):
         self._detached_workers: list[_AIWorker] = []
         self._health_worker: _StartupHealthWorker | None = None
         self._roast_mode = False
+        self._interface_style = "original"
+        self._overlay_for_holo = False
 
         self.setWindowTitle("ROCKET AI — Tactical Command Centre")
         self.tools.windows.set_self_hwnd(int(self.winId()))
@@ -237,7 +239,11 @@ class RocketMainWindow(QMainWindow):
         self._wire_vision_signals()
         self.apply_theme(self.config.settings.theme)
         self.apply_visual_quality(getattr(self.config.settings, "visual_quality", "balanced"))
-        self.apply_interface_style(getattr(self.config.settings, "interface_style", "original"), persist=False)
+        self.apply_interface_style(
+            getattr(self.config.settings, "interface_style", "original"),
+            persist=False,
+            apply_visibility=False,
+        )
         self.home_view.today_panel.configure_privacy(
             bool(getattr(self.config.settings, "location_permission", False)),
             str(getattr(self.config.settings, "location_label", "")),
@@ -341,18 +347,13 @@ class RocketMainWindow(QMainWindow):
         h_lay.addWidget(win_box)
         outer.addWidget(self.header_bar)
 
-        # Primary Stacked Layer: Page 0 = Active Main Interface Stack, Page 1 = Active Secondary Overlay Drawer
+        # Primary Stacked Layer: Page 0 = Original Command Centre, Page 1 = Secondary Overlay Drawer
         self.root_stack = QStackedWidget()
         self.root_stack.setStyleSheet("background: transparent;")
 
-        self.interface_stack = QStackedWidget()
-        self.interface_stack.setStyleSheet("background: transparent;")
-
         self.home_view = HomeChatWidget(self.tools.system)
-        self.holo_desktop_view = HolographicDesktopWidget(self.tools.system)
-        self.interface_stack.addWidget(self.home_view)          # 0: Original Interface (Default)
-        self.interface_stack.addWidget(self.holo_desktop_view)  # 1: Rocket Holographic Desktop
-        self.root_stack.addWidget(self.interface_stack)
+        self.holo_desktop_view = HolographicDesktopWindow(self.tools.system)
+        self.root_stack.addWidget(self.home_view)
 
         # Secondary Overlay Container (rendered seamlessly inside translucent dark HUD panel when a command is clicked)
         self.overlay_container = QWidget()
@@ -448,13 +449,11 @@ class RocketMainWindow(QMainWindow):
             view.command_shortcut_requested.connect(self._on_command_shortcut)
 
         self.home_view.screen_look_requested.connect(self._trigger_screen_look)
-        self.holo_desktop_view.desktop_shortcut_requested.connect(self._on_desktop_shortcut)
         self.holo_desktop_view.switch_interface_requested.connect(
             lambda st: self.apply_interface_style(st, persist=True)
         )
         self.holo_desktop_view.roast_requested.connect(self._trigger_roast_mode)
-        self.holo_desktop_view.minimize_requested.connect(self.showMinimized)
-        self.holo_desktop_view.maximize_requested.connect(self._toggle_maximize)
+        self.holo_desktop_view.minimize_requested.connect(self.holo_desktop_view.showMinimized)
         self.holo_desktop_view.close_requested.connect(self.close)
 
         self._esc_shortcut = QShortcut(QKeySequence(Qt.Key_Escape), self)
@@ -506,6 +505,15 @@ class RocketMainWindow(QMainWindow):
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
         self.tools.windows.set_self_hwnd(int(self.winId()))
+        if self._interface_style == "holographic_desktop" and not self._overlay_for_holo:
+            QTimer.singleShot(0, self._present_active_interface)
+
+    def _present_active_interface(self) -> None:
+        if self._interface_style == "holographic_desktop" and not self._overlay_for_holo:
+            self.hide()
+            self.holo_desktop_view.show()
+            self.holo_desktop_view.raise_()
+            self.tools.windows.set_self_hwnd(int(self.holo_desktop_view.winId()))
 
     def mouseMoveEvent(self, event) -> None:  # noqa: N802
         if self._drag_pos is not None and event.buttons() & Qt.LeftButton and not self.isMaximized():
@@ -527,35 +535,6 @@ class RocketMainWindow(QMainWindow):
             self.close_overlay()
         else:
             self._interrupt_rocket()
-
-    @Slot(str)
-    def _on_desktop_shortcut(self, key: str) -> None:
-        """Launch real Windows applications/folders from Rocket Holographic Desktop shortcuts."""
-        import subprocess
-        if key == "this_pc":
-            try:
-                subprocess.Popen(["explorer.exe", "shell:MyComputerFolder"])
-            except Exception:
-                self.open_command_overlay("manage_files")
-            return
-        if key == "recycle_bin":
-            try:
-                subprocess.Popen(["explorer.exe", "shell:RecycleBinFolder"])
-            except Exception as exc:
-                self._broadcast_append("assistant", f"Could not open Recycle Bin: {exc}")
-            return
-        app_map = {
-            "chrome": "Google Chrome",
-            "edge": "Microsoft Edge",
-            "steam": "Steam",
-            "discord": "Discord",
-            "epic": "Epic Games Launcher",
-            "vscode": "Visual Studio Code",
-        }
-        target_name = app_map.get(key, key)
-        res = self.tools.apps.open_application(target_name)
-        msg = res.get("message") or (f"Opening {target_name}." if res.get("success") else f"{target_name} wasn't found installed on this PC.")
-        self._broadcast_append("assistant", msg, tools=["open_application"])
 
     @Slot(str)
     def _on_command_shortcut(self, key: str) -> None:
@@ -627,16 +606,35 @@ class RocketMainWindow(QMainWindow):
             self.overlay_stack.setCurrentWidget(self.weapons_view)
         elif key == "settings":
             self.overlay_stack.setCurrentWidget(self.settings_view)
-        self.root_stack.setCurrentIndex(1)
+        if self._interface_style == "holographic_desktop":
+            self._overlay_for_holo = True
+            self.root_stack.setCurrentIndex(1)
+            self.show()
+            self.raise_()
+            self.activateWindow()
+        else:
+            self.root_stack.setCurrentIndex(1)
 
     def close_overlay(self) -> None:
         self.root_stack.setCurrentIndex(0)
+        self._overlay_for_holo = False
+        if self._interface_style == "holographic_desktop":
+            self.hide()
+            self.holo_desktop_view.show()
+            self.holo_desktop_view.raise_()
+            self.tools.windows.set_self_hwnd(int(self.holo_desktop_view.winId()))
 
-    def apply_interface_style(self, style: str, persist: bool = False) -> None:
-        """Switch seamlessly between Original Interface (Default) and Rocket Holographic Desktop."""
+    def apply_interface_style(
+        self,
+        style: str,
+        persist: bool = False,
+        apply_visibility: bool = True,
+    ) -> None:
+        """Switch seamlessly between Original Interface (Default) and Transparent Rocket Holographic Desktop."""
         st = "holographic_desktop" if style == "holographic_desktop" else "original"
-        self.interface_stack.setCurrentIndex(1 if st == "holographic_desktop" else 0)
-        self.header_bar.setVisible(st == "original")
+        self._interface_style = st
+        self._overlay_for_holo = False
+
         if hasattr(self, "settings_view") and hasattr(self.settings_view, "interface_style_combo"):
             idx = self.settings_view.interface_style_combo.findData(st)
             if idx >= 0 and self.settings_view.interface_style_combo.currentIndex() != idx:
@@ -646,6 +644,22 @@ class RocketMainWindow(QMainWindow):
         if persist and getattr(self.config.settings, "interface_style", "original") != st:
             self.config.settings.interface_style = st
             self.config.save_settings()
+
+        if not apply_visibility:
+            return
+        self.root_stack.setCurrentIndex(0)
+        if st == "holographic_desktop":
+            self.hide()
+            self.holo_desktop_view.show()
+            self.holo_desktop_view.raise_()
+            self.holo_desktop_view.activateWindow()
+            self.tools.windows.set_self_hwnd(int(self.holo_desktop_view.winId()))
+        else:
+            self.holo_desktop_view.hide()
+            self.show()
+            self.raise_()
+            self.activateWindow()
+            self.tools.windows.set_self_hwnd(int(self.winId()))
 
     def apply_theme(self, theme_name: str) -> None:
         self.setStyleSheet(build_stylesheet(theme_name))
@@ -1163,6 +1177,7 @@ class RocketMainWindow(QMainWindow):
         self.tools.screen_inspector.close()
         self.home_view.cleanup()
         self.holo_desktop_view.cleanup()
+        self.holo_desktop_view.close()
         self.wake_listener.stop()
         self.stt.stop_listening()
         self.tts.shutdown()
