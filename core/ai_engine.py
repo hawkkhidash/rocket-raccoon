@@ -1329,11 +1329,66 @@ class AIEngine:
         in_new_tab = "in a new tab" in low_clean or "new tab" in low_clean
         cleaned_link_phrase = re.sub(r"\s+in\s+(?:a\s+)?new\s+tab$", "", low_clean).strip()
 
+        def _format_screen_link_result(sres: dict[str, Any]) -> AIResponse:
+            if sres.get("needs_clarification"):
+                cands = sres.get("candidates") or []
+                self.reasoning.ctx.pending_clarification = {
+                    "kind": "open_screen_link",
+                    "candidates": cands,
+                    "raw": low_clean,
+                }
+                opts = ", ".join(f"{c['index']}. `{c['url']}`" for c in cands[:4])
+                return AIResponse(
+                    text=f"Which link, boss? {sres.get('error', '')} Options: {opts}",
+                    used_tools=["rocket_vision"],
+                    online=online,
+                )
+            if sres.get("ok"):
+                return AIResponse(
+                    text=f"Opening `{sres.get('url', sres.get('title', 'link'))}`.",
+                    used_tools=["rocket_vision", "open_website"],
+                    online=online,
+                )
+            return AIResponse(
+                text=sres.get("error", "I couldn't find that link on your screen."),
+                used_tools=["rocket_vision"],
+                online=online,
+                error=sres.get("error", ""),
+            )
+
+        # 13a. Explicit Rocket Vision screen-link commands (pointing, on screen, that website)
+        if re.match(
+            r"^(?:open|click)\s+(?:the\s+)?(?:link\s+(?:i\s*(?:am|'m)\s+pointing\s+at|under\s+(?:my\s+)?cursor|on\s+(?:my\s+)?screen)|(?:that|this)\s+(?:website|url)|that\s+link)$",
+            cleaned_link_phrase,
+        ):
+            if not (self.vision_service and self.vision_service.is_active):
+                return AIResponse(
+                    text="Rocket Vision is off right now, boss. Click the eye icon or say 'Look at my screen' so I can see the links.",
+                    used_tools=[],
+                    online=online,
+                )
+            pointing = "pointing" in cleaned_link_phrase or "cursor" in cleaned_link_phrase
+            if status_callback:
+                status_callback("Scanning screen for links...")
+            return _format_screen_link_result(
+                self.vision_service.resolve_and_open_screen_link(pointing=pointing, fresh=True)
+            )
+
         m_ord = re.match(r"^(?:open|click)\s+(?:the\s+)?(first|1st|second|2nd|third|3rd|fourth|4th|fifth|5th)\s+(?:link|result|item|video)$", cleaned_link_phrase)
         if m_ord:
             idx = ordinal_words[m_ord.group(1)]
             kind = "video" if cleaned_link_phrase.endswith("video") else "any"
+            if self.vision_service and self.vision_service.is_active and kind != "video" and not self._is_browser_foreground():
+                if status_callback:
+                    status_callback("Scanning screen for links...")
+                return _format_screen_link_result(
+                    self.vision_service.resolve_and_open_screen_link(ordinal=idx, fresh=True)
+                )
             res = self.tools.browser.click_or_open_link(ordinal=idx, kind=kind, new_tab=in_new_tab)
+            if not res.get("ok") and not res.get("needs_clarification") and self.vision_service and self.vision_service.is_active:
+                sres = self.vision_service.resolve_and_open_screen_link(ordinal=idx, fresh=True)
+                if sres.get("ok") or sres.get("needs_clarification"):
+                    return _format_screen_link_result(sres)
             if res.get("needs_clarification"):
                 self.reasoning.ctx.pending_clarification = {"kind": "click_link", "candidates": res.get("candidates", []), "raw": low_clean}
                 opts = ", ".join(f"`{c['title']}`" for c in res.get("candidates", []))
@@ -1349,10 +1404,30 @@ class AIEngine:
             return AIResponse(text=res.get("error", "Could not open video."), used_tools=["browser_control"], online=online, error=res.get("error", ""))
 
         if cleaned_link_phrase in ("open the selected result", "open selected result", "open selected link", "open this link"):
+            if cleaned_link_phrase == "open this link" and self.vision_service and self.vision_service.is_active and not self._is_browser_foreground():
+                if status_callback:
+                    status_callback("Scanning screen for links...")
+                return _format_screen_link_result(self.vision_service.resolve_and_open_screen_link(fresh=True))
             res = self.tools.browser.click_or_open_link(selected_only=True, new_tab=in_new_tab)
+            if not res.get("ok") and cleaned_link_phrase == "open this link" and self.vision_service and self.vision_service.is_active:
+                return _format_screen_link_result(self.vision_service.resolve_and_open_screen_link(fresh=True))
             if res.get("ok"):
                 return AIResponse(text=self.personality.format_tool_quip("click_link", title=res.get("title", "link")), used_tools=["browser_control"], online=online)
             return AIResponse(text=res.get("error", "No selected link found."), used_tools=["browser_control"], online=online, error=res.get("error", ""))
+
+        m_named_link = re.match(r"^(?:open|click)\s+(?:the\s+)?([a-z0-9._\- ]+?)\s+(?:link|website|url)$", cleaned_link_phrase)
+        if m_named_link and not m_named_link.group(1).strip() in ("selected", "first", "1st", "second", "2nd", "third", "3rd", "fourth", "4th", "fifth", "5th"):
+            kw = m_named_link.group(1).strip()
+            if self.vision_service and self.vision_service.is_active:
+                if status_callback:
+                    status_callback(f"Finding {kw} link on screen...")
+                sres = self.vision_service.resolve_and_open_screen_link(query=kw, fresh=True)
+                if sres.get("ok") or sres.get("needs_clarification") or not self._is_browser_foreground():
+                    return _format_screen_link_result(sres)
+            res = self.tools.browser.click_or_open_link(query=kw, kind="link", new_tab=in_new_tab)
+            if res.get("ok"):
+                return AIResponse(text=self.personality.format_tool_quip("click_link", title=res.get("title", "link")), used_tools=["browser_control"], online=online)
+            return AIResponse(text=res.get("error", f"Could not find a {kw} link."), used_tools=["browser_control"], online=online, error=res.get("error", ""))
 
         m_btn = re.match(r"^(?:click|press)\s+(?:the\s+)?(.+?)\s+button$", cleaned_link_phrase)
         if m_btn:

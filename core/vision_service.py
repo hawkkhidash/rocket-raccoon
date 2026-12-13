@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 from collections import deque
+import math
 import re
 import threading
 import time
 from typing import Any, Callable
+import urllib.parse
 
 from core.config import ConfigManager
 from tools.registry import ToolRegistry
 from tools.screen_capture import CapturedFrame, ScreenCaptureManager, ScreenFrameBuffer
-from tools.screen_inspector import ScreenContextSnapshot
+from tools.screen_inspector import ScreenContextSnapshot, ScreenLinkInfo, normalize_and_validate_url
 
 VISION_OFF = "OFF"
 VISION_ACTIVATING = "ACTIVATING"
@@ -70,6 +72,125 @@ def parse_vision_voice_command(text: str) -> str | None:
     ):
         return "resume"
     return None
+
+
+def _box_distance(px: int, py: int, link: ScreenLinkInfo) -> float:
+    """Shortest Euclidean distance from pointer (px, py) to link bounding box (0 if inside)."""
+    if link.right <= link.left or link.bottom <= link.top:
+        return float("inf")
+    dx = max(link.left - px, 0, px - link.right)
+    dy = max(link.top - py, 0, py - link.bottom)
+    return math.hypot(dx, dy)
+
+
+def select_screen_link(
+    links: list[ScreenLinkInfo],
+    ordinal: int | None = None,
+    query: str = "",
+    pointing: bool = False,
+    cursor_pos: tuple[int, int] | None = None,
+) -> dict[str, Any]:
+    """Select an exact visible link by ordinal, keyword, pointer proximity, or single-link auto-open."""
+    safe_links = [lk for lk in (links or []) if normalize_and_validate_url(lk.url)]
+    if not safe_links:
+        return {"ok": False, "error": "I don't see any clickable links or URLs on your screen right now."}
+
+    # 1. Pointer proximity ("open the link I am pointing at")
+    if pointing:
+        if cursor_pos is None:
+            return {"ok": False, "error": "I couldn't read your mouse cursor position."}
+        px, py = cursor_pos
+        scored_dist = sorted(
+            ((_box_distance(px, py, lk), lk) for lk in safe_links),
+            key=lambda item: item[0],
+        )
+        best_dist, best_link = scored_dist[0]
+        if best_dist > 180.0:
+            if len(safe_links) == 1:
+                return {"ok": True, "link": safe_links[0], "reason": "single_visible_link"}
+            return {
+                "ok": False,
+                "needs_clarification": True,
+                "candidates": [
+                    {"index": i + 1, "url": lk.url, "title": lk.display_text}
+                    for i, lk in enumerate(safe_links[:5])
+                ],
+                "error": "Your cursor isn't near any detected link. Which one did you want?",
+            }
+        # If two distinct links are nearly equidistant near the cursor, ask cleanly
+        if len(scored_dist) > 1 and (scored_dist[1][0] - best_dist) < 12.0 and best_dist > 0.0:
+            cands = [scored_dist[0][1], scored_dist[1][1]]
+            return {
+                "ok": False,
+                "needs_clarification": True,
+                "candidates": [
+                    {"index": i + 1, "url": lk.url, "title": lk.display_text}
+                    for i, lk in enumerate(cands)
+                ],
+                "error": "Two links are right next to your cursor.",
+            }
+        return {"ok": True, "link": best_link, "reason": "pointer_proximity"}
+
+    # 2. Explicit ordinal ("second link")
+    if ordinal is not None:
+        if 1 <= ordinal <= len(safe_links):
+            return {"ok": True, "link": safe_links[ordinal - 1], "reason": f"ordinal_{ordinal}"}
+        return {"ok": False, "error": f"I only see {len(safe_links)} link(s) on your screen, not link #{ordinal}."}
+
+    # 3. Keyword / domain match ("YouTube link", "GitHub link")
+    q = (query or "").strip().lower()
+    if q:
+        q_tokens = [t for t in re.findall(r"[a-z0-9]+", q) if len(t) >= 2]
+        scored: list[tuple[int, ScreenLinkInfo]] = []
+        for lk in safe_links:
+            parsed = urllib.parse.urlparse(lk.url)
+            host = (parsed.hostname or "").lower()
+            hay = f"{lk.display_text} {lk.url}".lower()
+            score = 0
+            if q == host or q == host.removeprefix("www."):
+                score += 120
+            elif q in host:
+                score += 90
+            elif q in hay:
+                score += 65
+            else:
+                hits = sum(1 for tok in q_tokens if tok in hay)
+                if hits:
+                    score += hits * 25
+            if score > 0:
+                scored.append((score, lk))
+
+        if not scored:
+            return {"ok": False, "error": f"I don't see a visible link matching '{query}' on your screen."}
+
+        scored.sort(key=lambda item: item[0], reverse=True)
+        top_score = scored[0][0]
+        tied = [lk for sc, lk in scored if sc == top_score]
+        if len(tied) == 1 or (len(scored) > 1 and top_score - scored[1][0] >= 20):
+            return {"ok": True, "link": scored[0][1], "reason": "keyword_match"}
+        return {
+            "ok": False,
+            "needs_clarification": True,
+            "candidates": [
+                {"index": i + 1, "url": lk.url, "title": lk.display_text}
+                for i, lk in enumerate(tied[:5])
+            ],
+            "error": f"I see {len(tied)} links matching '{query}'. Which one?",
+        }
+
+    # 4. Generic command ("open this link", "open the link on my screen", "click that website")
+    if len(safe_links) == 1:
+        return {"ok": True, "link": safe_links[0], "reason": "single_visible_link"}
+
+    return {
+        "ok": False,
+        "needs_clarification": True,
+        "candidates": [
+            {"index": i + 1, "url": lk.url, "title": lk.display_text}
+            for i, lk in enumerate(safe_links[:5])
+        ],
+        "error": f"I see {len(safe_links)} links on your screen.",
+    }
 
 
 class RocketVisionService:
@@ -176,6 +297,87 @@ class RocketVisionService:
     def get_recent_events(self) -> list[str]:
         with self._lock:
             return list(self._recent_events)
+
+    def get_visible_links(self, fresh: bool = True) -> list[ScreenLinkInfo]:
+        """Return currently detected safe visible screen links, refreshing OCR/DOM if requested."""
+        snap = self.get_latest_snapshot()
+        if fresh or snap is None or not snap.visible_links:
+            ctx = self.get_live_visual_context(fresh=fresh, run_ocr=True)
+            if ctx.get("ok") and ctx.get("snapshot") is not None:
+                snap = ctx["snapshot"]
+        return list(snap.visible_links) if snap is not None else []
+
+    def resolve_and_open_screen_link(
+        self,
+        ordinal: int | None = None,
+        query: str = "",
+        pointing: bool = False,
+        fresh: bool = True,
+    ) -> dict[str, Any]:
+        """Identify the intended visible link from live screen capture and open + verify it."""
+        if not self.is_active:
+            return {
+                "ok": False,
+                "vision_off": True,
+                "error": "Rocket Vision is off right now. Click the eye icon or say 'Look at my screen' first.",
+            }
+
+        links = self.get_visible_links(fresh=fresh)
+        cursor_pos = self.inspector.get_cursor_pos() if pointing else None
+        sel = select_screen_link(
+            links=links,
+            ordinal=ordinal,
+            query=query,
+            pointing=pointing,
+            cursor_pos=cursor_pos,
+        )
+        if not sel.get("ok"):
+            return sel
+
+        chosen: ScreenLinkInfo = sel["link"]
+        return self.open_detected_link(chosen)
+
+    def open_detected_link(self, link: ScreenLinkInfo) -> dict[str, Any]:
+        """Safely open a validated screen link and verify browser navigation/opening."""
+        safe_url = normalize_and_validate_url(link.url)
+        if not safe_url:
+            self.tools.guard.audit("open_screen_link", link.url, "blocked_unsafe_url")
+            return {"ok": False, "error": f"Blocked unsafe or invalid URL: '{link.url}'."}
+
+        res = self.tools.apps.open_website(safe_url)
+        if not res.get("ok"):
+            self.tools.guard.audit("open_screen_link", safe_url, "failed", res.get("error", ""))
+            return {"ok": False, "error": res.get("error", "Failed to open link.")}
+
+        # Verify: check Chrome CDP tab registry (if attached) or foreground browser window
+        verified = False
+        host = (urllib.parse.urlparse(safe_url).hostname or "").lower().removeprefix("www.")
+        time.sleep(0.18)
+        try:
+            if getattr(self.tools.browser, "cdp", None) and self.tools.browser.cdp.is_connected():
+                tabs = self.tools.browser.sync_tab_registry()
+                if any(host and host in (t.get("url") or "").lower() for t in tabs):
+                    verified = True
+        except Exception:
+            pass
+
+        if not verified:
+            try:
+                win = self.inspector.get_active_window_info()
+                proc = (win.get("process") or "").lower()
+                if proc in ("chrome.exe", "msedge.exe", "brave.exe", "firefox.exe", "opera.exe", "vivaldi.exe"):
+                    verified = True
+            except Exception:
+                pass
+
+        self.tools.guard.audit("open_screen_link", safe_url, "verified" if verified else "opened")
+        return {
+            "ok": True,
+            "url": safe_url,
+            "title": link.display_text or safe_url,
+            "source": link.source,
+            "verified": verified,
+        }
 
     def start(
         self,

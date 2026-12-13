@@ -12,7 +12,7 @@ import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import PropertyMock, patch
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -487,6 +487,123 @@ class RocketVisionUnitAndLiveTest(unittest.TestCase):
         self.assertEqual(last_msg["role"], "user")
         self.assertIsInstance(last_msg["content"], list)
         self.assertIn("[POST-ACTION SCREEN VERIFICATION]", last_msg["content"][0]["text"])
+
+    def test_11_live_screen_link_extraction_and_selection(self) -> None:
+        from core.vision_service import select_screen_link
+        from tools.screen_inspector import ScreenLinkInfo, extract_visible_links, normalize_and_validate_url
+
+        # Safety validation: block javascript:/file: and normalize bare domains
+        self.assertEqual(normalize_and_validate_url("javascript:alert(1)"), "")
+        self.assertEqual(normalize_and_validate_url("file:///C:/Windows/System32"), "")
+        self.assertEqual(normalize_and_validate_url("youtube.com/watch?v=123"), "https://youtube.com/watch?v=123")
+
+        # Extract URLs from WinRT OCR word boxes on a synthetic image
+        img = Image.new("RGB", (800, 260), (245, 246, 250))
+        d = ImageDraw.Draw(img)
+        try:
+            font = ImageFont.truetype("segoeui.ttf", 24)
+        except Exception:
+            font = ImageFont.load_default()
+        d.text((30, 30), "First site: https://youtube.com", fill=(15, 15, 25), font=font)
+        d.text((30, 120), "Second site: https://github.com/openai", fill=(15, 15, 25), font=font)
+        ocr_res = self.tools.screen_inspector.ocr.recognize_image(img)
+        img.close()
+        self.assertTrue(ocr_res.get("ok"))
+
+        links = extract_visible_links(frame=None, ocr_res=ocr_res, elements=[])
+        urls = [lk.url for lk in links]
+        self.assertTrue(any("youtube.com" in u for u in urls), f"Expected youtube.com in {urls}")
+        self.assertTrue(any("github.com" in u for u in urls), f"Expected github.com in {urls}")
+
+        # Single link auto-opens
+        single = select_screen_link([links[0]])
+        self.assertTrue(single["ok"])
+        self.assertEqual(single["link"].url, links[0].url)
+
+        # Multiple links + generic command -> asks clarification (never guesses randomly)
+        ambig = select_screen_link(links)
+        self.assertFalse(ambig["ok"])
+        self.assertTrue(ambig.get("needs_clarification"))
+
+        # Ordinal selection ("second link")
+        second = select_screen_link(links, ordinal=2)
+        self.assertTrue(second["ok"])
+        self.assertEqual(second["link"].url, links[1].url)
+
+        # Keyword selection ("youtube")
+        yt = select_screen_link(links, query="youtube")
+        self.assertTrue(yt["ok"])
+        self.assertIn("youtube.com", yt["link"].url)
+
+        # Pointer proximity ("link I am pointing at")
+        manual_links = [
+            ScreenLinkInfo(index=1, url="https://youtube.com", display_text="youtube.com", source="ocr", left=40, top=40, right=240, bottom=80, cx=140, cy=60),
+            ScreenLinkInfo(index=2, url="https://github.com", display_text="github.com", source="ocr", left=40, top=220, right=240, bottom=260, cx=140, cy=240),
+        ]
+        pointed = select_screen_link(manual_links, pointing=True, cursor_pos=(150, 245))
+        self.assertTrue(pointed["ok"])
+        self.assertEqual(pointed["link"].url, "https://github.com")
+
+    def test_12_live_screen_link_voice_commands_and_clarification(self) -> None:
+        from tools.screen_inspector import ScreenContextSnapshot, ScreenLinkInfo
+
+        links = [
+            ScreenLinkInfo(index=1, url="https://youtube.com", display_text="YouTube", source="ocr", left=40, top=40, right=200, bottom=75, cx=120, cy=57),
+            ScreenLinkInfo(index=2, url="https://github.com", display_text="GitHub", source="ocr", left=40, top=140, right=200, bottom=175, cx=120, cy=157),
+        ]
+        snap = ScreenContextSnapshot(
+            timestamp=time.monotonic(),
+            frame_id=1,
+            source_id="monitor:1",
+            source_label="Primary Screen",
+            active_app="notepad.exe",
+            active_title="notes.txt - Notepad",
+            visible_links=links,
+        )
+
+        # If Vision is OFF, polite guidance and NO web_search
+        off_resp = self.ai.process_message("Rocket, open the link on my screen.")
+        self.assertIn("Rocket Vision is off", off_resp.text)
+        self.assertNotIn("web_search", off_resp.used_tools)
+
+        opened_urls: list[str] = []
+
+        def fake_open_website(url: str):
+            opened_urls.append(url)
+            return {"ok": True, "url": url}
+
+        with patch.object(RocketVisionService, "is_active", new_callable=PropertyMock, return_value=True), \
+             patch.object(self.vision, "get_visible_links", return_value=links), \
+             patch.object(self.vision, "get_latest_snapshot", return_value=snap), \
+             patch.object(self.ai, "_is_browser_foreground", return_value=False), \
+             patch.object(self.tools.screen_inspector, "get_cursor_pos", return_value=(125, 160)), \
+             patch.object(self.tools.apps, "open_website", side_effect=fake_open_website):
+
+            # 1. Keyword command: "open the YouTube link"
+            r1 = self.ai.process_message("Rocket, open the YouTube link.")
+            self.assertIn("youtube.com", r1.text)
+            self.assertEqual(opened_urls[-1], "https://youtube.com")
+
+            # 2. Ordinal command: "open the second link"
+            r2 = self.ai.process_message("Rocket, open the second link.")
+            self.assertIn("github.com", r2.text)
+            self.assertEqual(opened_urls[-1], "https://github.com")
+
+            # 3. Pointer command: "open the link I am pointing at"
+            r3 = self.ai.process_message("Rocket, open the link I am pointing at.")
+            self.assertIn("github.com", r3.text)
+            self.assertEqual(opened_urls[-1], "https://github.com")
+
+            # 4. Ambiguous generic command with 2 links -> asks clarification, then opens chosen one
+            r4 = self.ai.process_message("Rocket, open the link on my screen.")
+            self.assertIn("Which link", r4.text)
+            self.assertIsNotNone(self.reasoning_or_ai_clarification())
+            r4_ans = self.ai.process_message("the first one")
+            self.assertIn("youtube.com", r4_ans.text)
+            self.assertEqual(opened_urls[-1], "https://youtube.com")
+
+    def reasoning_or_ai_clarification(self):
+        return self.ai.reasoning.ctx.pending_clarification
 
 
 if __name__ == "__main__":

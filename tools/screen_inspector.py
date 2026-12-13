@@ -14,6 +14,7 @@ import subprocess
 import threading
 import time
 from typing import Any
+import urllib.parse
 
 from PIL import Image
 
@@ -76,6 +77,38 @@ _SECRET_TEXT_PATTERNS = (
     re.compile(r"(ghp_[A-Za-z0-9]{20,})"),
     re.compile(r"((?:password|passwd|secret|api[_\s]?key)\s*[:=]\s*)\S+", re.IGNORECASE),
 )
+
+_URL_SCHEME_RE = re.compile(r"https?://[^\s<>\"'\)\]\}`]+", re.IGNORECASE)
+_URL_WWW_RE = re.compile(r"\bwww\.[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?:/[^\s<>\"'\)\]\}`]*)?", re.IGNORECASE)
+_URL_BARE_DOMAIN_RE = re.compile(
+    r"\b[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.(?:com|org|net|io|dev|ai|edu|gov|co|uk|in|app|tv|me|gg|xyz|live|info|biz)(?:/[^\s<>\"'\)\]\}`]*)?\b",
+    re.IGNORECASE,
+)
+_COMMON_NON_URL_SUFFIXES = (".exe", ".dll", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".pdf", ".txt", ".py", ".js", ".ts", ".json", ".zip")
+
+
+def normalize_and_validate_url(raw: str) -> str:
+    """Normalize a detected URL/domain and allow only safe http/https navigable URLs."""
+    s = (raw or "").strip().strip(".,;:!?'\"`()[]{}<>")
+    if not s or "@" in s.split("/")[0]:
+        return ""
+    low = s.lower()
+    if low.startswith(("javascript:", "data:", "vbscript:", "file:", "about:", "chrome:", "edge:")):
+        return ""
+    if any(low.endswith(ext) for ext in _COMMON_NON_URL_SUFFIXES) and "/" not in s:
+        return ""
+    if not low.startswith(("http://", "https://")):
+        s = "https://" + s
+    try:
+        parsed = urllib.parse.urlparse(s)
+    except Exception:
+        return ""
+    if parsed.scheme not in ("http", "https") or not parsed.netloc or "." not in parsed.netloc:
+        return ""
+    host = parsed.hostname or ""
+    if not host or len(host) < 3:
+        return ""
+    return parsed.geturl()
 
 _PS_WINRT_OCR_SCRIPT = r"""
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
@@ -281,6 +314,136 @@ class UIElementInfo:
 
 
 @dataclass
+class ScreenLinkInfo:
+    """Detected clickable link or URL on the live screen with physical screen coordinates."""
+
+    index: int
+    url: str
+    display_text: str
+    source: str  # "dom" | "uia" | "ocr"
+    left: int = 0
+    top: int = 0
+    right: int = 0
+    bottom: int = 0
+    cx: int = 0
+    cy: int = 0
+    clickable: bool = True
+
+
+def _word_box_to_screen_rect(
+    frame: Any,
+    words: list[dict[str, Any]],
+) -> tuple[int, int, int, int]:
+    """Convert OCR word bounding boxes in scaled frame space to physical screen coordinates."""
+    if not words:
+        return (0, 0, 0, 0)
+    min_x = min(int(w.get("x", 0)) for w in words)
+    min_y = min(int(w.get("y", 0)) for w in words)
+    max_x = max(int(w.get("x", 0)) + int(w.get("w", 0)) for w in words)
+    max_y = max(int(w.get("y", 0)) + int(w.get("h", 0)) for w in words)
+    if frame is not None and hasattr(frame, "to_screen_coords"):
+        sx1, sy1 = frame.to_screen_coords(min_x, min_y)
+        sx2, sy2 = frame.to_screen_coords(max_x, max_y)
+        return (sx1, sy1, max(sx1 + 4, sx2), max(sy1 + 4, sy2))
+    return (min_x, min_y, max(min_x + 4, max_x), max(min_y + 4, max_y))
+
+
+def extract_visible_links(
+    frame: Any,
+    ocr_res: dict[str, Any] | None,
+    elements: list[UIElementInfo],
+    browser_url: str = "",
+    redact: bool = True,
+) -> list[ScreenLinkInfo]:
+    """Extract deduplicated, safe http/https links from Browser DOM, UIA Hyperlinks, and WinRT OCR."""
+    by_url: dict[str, ScreenLinkInfo] = {}
+    _priority = {"dom": 3, "uia": 2, "ocr": 1}
+
+    def _add(url: str, display: str, source: str, rect: tuple[int, int, int, int]) -> None:
+        norm = normalize_and_validate_url(url)
+        if not norm:
+            return
+        if redact:
+            norm = redact_sensitive_text(norm)
+            if "***REDACTED***" in norm:
+                return
+        l, t, r, b = rect
+        cx = int((l + r) / 2) if r > l else 0
+        cy = int((t + b) / 2) if b > t else 0
+        key = norm.rstrip("/").lower()
+        existing = by_url.get(key)
+        cand = ScreenLinkInfo(
+            index=0,
+            url=norm,
+            display_text=(display or norm)[:90],
+            source=source,
+            left=l,
+            top=t,
+            right=r,
+            bottom=b,
+            cx=cx,
+            cy=cy,
+            clickable=(r > l and b > t) or source in ("dom", "uia", "ocr"),
+        )
+        if existing is None:
+            by_url[key] = cand
+            return
+        # Prefer DOM > UIA > OCR, or whichever has valid bounding coords
+        if _priority.get(source, 0) > _priority.get(existing.source, 0):
+            if cand.right <= cand.left and existing.right > existing.left:
+                cand.left, cand.top, cand.right, cand.bottom = existing.left, existing.top, existing.right, existing.bottom
+                cand.cx, cand.cy = existing.cx, existing.cy
+            if not cand.display_text or cand.display_text == cand.url:
+                cand.display_text = existing.display_text
+            by_url[key] = cand
+
+    # 1. Browser DOM links
+    for el in elements:
+        if el.is_password:
+            continue
+        if el.source == "dom" and el.href:
+            _add(el.href, el.name or el.href, "dom", (el.left, el.top, el.right, el.bottom))
+        elif el.source == "uia" and el.control_type == "Hyperlink":
+            candidate = el.value or el.name
+            if candidate:
+                _add(candidate, el.name or candidate, "uia", (el.left, el.top, el.right, el.bottom))
+
+    # 2. WinRT OCR lines & word bounding boxes
+    for line in (ocr_res or {}).get("lines") or []:
+        line_text = str(line.get("text") or "")
+        words = list(line.get("words") or [])
+        if not line_text.strip():
+            continue
+
+        # Match per-word first for tightest bounding boxes
+        matched_spans: list[tuple[str, tuple[int, int, int, int]]] = []
+        for w in words:
+            wt = str(w.get("text") or "")
+            for rx in (_URL_SCHEME_RE, _URL_WWW_RE, _URL_BARE_DOMAIN_RE):
+                for m in rx.finditer(wt):
+                    matched_spans.append((m.group(0), _word_box_to_screen_rect(frame, [w])))
+
+        # Also check full line text in case OCR split a URL across adjacent words
+        for rx in (_URL_SCHEME_RE, _URL_WWW_RE, _URL_BARE_DOMAIN_RE):
+            for m in rx.finditer(line_text):
+                raw_hit = m.group(0)
+                hit_words = [
+                    w for w in words
+                    if str(w.get("text") or "").strip() and str(w.get("text") or "").strip() in raw_hit
+                ]
+                rect = _word_box_to_screen_rect(frame, hit_words or words)
+                matched_spans.append((raw_hit, rect))
+
+        for raw_url, rect in matched_spans:
+            _add(raw_url, raw_url, "ocr", rect)
+
+    links = sorted(by_url.values(), key=lambda lk: (lk.top // 20, lk.left, lk.url))
+    for i, lk in enumerate(links, start=1):
+        lk.index = i
+    return links
+
+
+@dataclass
 class ScreenContextSnapshot:
     """Lightweight multimodal screen representation combining window, UIA, DOM, OCR, and change state."""
 
@@ -296,6 +459,7 @@ class ScreenContextSnapshot:
     is_sensitive_window: bool = False
     sensitive_rects: list[tuple[int, int, int, int]] = field(default_factory=list)
     elements: list[UIElementInfo] = field(default_factory=list)
+    visible_links: list[ScreenLinkInfo] = field(default_factory=list)
     ocr_text: str = ""
     browser_url: str = ""
     browser_title: str = ""
@@ -341,6 +505,11 @@ class ScreenContextSnapshot:
         if self.ocr_text.strip():
             snippet = self.ocr_text.strip()[:max_ocr_chars]
             lines.append(f"OCR Screen Text:\n{snippet}")
+
+        if self.visible_links:
+            lines.append("Visible Screen Links:")
+            for lk in self.visible_links[:12]:
+                lines.append(f'  [{lk.index}] ({lk.source.upper()}) "{lk.display_text[:50]}" -> {lk.url} @({lk.cx},{lk.cy})')
 
         return "\n".join(lines)
 
@@ -690,10 +859,21 @@ class ScreenInspector:
                 sensitive_rects.extend(dom.get("sensitive_rects") or [])
 
         ocr_text = ""
+        ocr_res: dict[str, Any] | None = None
         if run_ocr and not is_sensitive:
             ocr_res = self.ocr.recognize_image(frame.image, redact=redact)
             if ocr_res.get("ok"):
                 ocr_text = str(ocr_res.get("text") or "")
+
+        visible_links: list[ScreenLinkInfo] = []
+        if not is_sensitive:
+            visible_links = extract_visible_links(
+                frame=frame,
+                ocr_res=ocr_res,
+                elements=elements,
+                browser_url=browser_url,
+                redact=redact,
+            )
 
         return ScreenContextSnapshot(
             timestamp=frame.timestamp,
@@ -708,6 +888,7 @@ class ScreenInspector:
             is_sensitive_window=is_sensitive,
             sensitive_rects=sensitive_rects,
             elements=elements,
+            visible_links=visible_links,
             ocr_text=ocr_text,
             browser_url=browser_url,
             browser_title=browser_title,
@@ -852,6 +1033,18 @@ class ScreenInspector:
                     comtypes.CoUninitialize()
                 except Exception:
                     pass
+
+    def get_cursor_pos(self) -> tuple[int, int] | None:
+        """Return current physical Windows mouse cursor (x, y) coordinates."""
+        if not self._user32:
+            return None
+        try:
+            pt = wintypes.POINT()
+            if self._user32.GetCursorPos(ctypes.byref(pt)):
+                return (int(pt.x), int(pt.y))
+        except Exception:
+            pass
+        return None
 
     def close(self) -> None:
         self.ocr.close()

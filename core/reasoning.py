@@ -652,6 +652,18 @@ class ReasoningEngine:
                         "text": f"Opening `{res.get('title', chosen.get('title'))}`." if res.get("ok") else res.get("error", "Could not open link."),
                         "used_tools": ["browser_control"],
                     }
+                if kind == "open_screen_link":
+                    target_url = str(chosen.get("url") or "").strip()
+                    res = self.tools.apps.open_website(target_url)
+                    return {
+                        "handled": True,
+                        "text": (
+                            f"Opening `{res.get('url', target_url)}`."
+                            if res.get("ok")
+                            else res.get("error", "Could not open that link.")
+                        ),
+                        "used_tools": ["rocket_vision", "open_website"],
+                    }
 
         # D. Contextual ambiguous close ("close it", "close that one", "close this one")
         if low in ("close it", "close that", "close that one", "close this one"):
