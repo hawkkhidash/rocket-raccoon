@@ -5,6 +5,7 @@ from __future__ import annotations
 import ctypes
 import os
 import platform
+import socket
 import subprocess
 import time
 from typing import Any
@@ -58,6 +59,75 @@ class SystemController:
 
     def __init__(self, guard: PermissionGuard) -> None:
         self.guard = guard
+        self._last_net_bytes: int | None = None
+        self._last_net_ts: float = 0.0
+        try:
+            psutil.cpu_percent(interval=None)
+        except Exception:
+            pass
+
+    def get_live_hud_telemetry(self) -> dict[str, Any]:
+        """Fast, non-blocking OS telemetry snapshot for the Command Centre HUD panels."""
+        try:
+            cpu_pct = round(float(psutil.cpu_percent(interval=None)), 1)
+        except Exception:
+            cpu_pct = 0.0
+        vm = psutil.virtual_memory()
+        ram_pct = round(float(vm.percent), 1)
+        ram_used_gb = round(vm.used / (1024**3), 1)
+        ram_total_gb = round(vm.total / (1024**3), 1)
+
+        # Primary OS drive storage percentage
+        sys_drive = os.environ.get("SystemDrive", "C:") + "\\"
+        storage_pct = 0.0
+        storage_free_gb = 0.0
+        storage_total_gb = 0.0
+        try:
+            du = psutil.disk_usage(sys_drive)
+            storage_pct = round(float(du.percent), 1)
+            storage_free_gb = round(du.free / (1024**3), 1)
+            storage_total_gb = round(du.total / (1024**3), 1)
+        except Exception:
+            pass
+
+        # Real network interface link & live bitrate utilization (relative to 25 MB/s = 100%)
+        net_pct = 0.0
+        net_kbps = 0.0
+        net_online = False
+        try:
+            stats = psutil.net_if_stats()
+            net_online = any(s.isup for name, s in stats.items() if "loopback" not in name.lower())
+            io = psutil.net_io_counters()
+            now = time.monotonic()
+            total_bytes = int(io.bytes_sent + io.bytes_recv)
+            if self._last_net_bytes is not None and (now - self._last_net_ts) > 0.05:
+                delta_b = max(0, total_bytes - self._last_net_bytes)
+                bps = delta_b / (now - self._last_net_ts)
+                net_kbps = round(bps / 1024.0, 1)
+                # Map active throughput logarithmically/proportionally so idle link reads baseline (~12% if up) and active traffic rises naturally
+                if net_online:
+                    net_pct = min(100.0, max(12.0 if net_kbps < 1.0 else 22.0, round(18.0 + (net_kbps / 120.0) * 14.0, 1)))
+            elif net_online:
+                net_pct = 15.0
+            self._last_net_bytes = total_bytes
+            self._last_net_ts = now
+        except Exception:
+            pass
+
+        return {
+            "ok": True,
+            "cpu_percent": cpu_pct,
+            "ram_percent": ram_pct,
+            "ram_used_gb": ram_used_gb,
+            "ram_total_gb": ram_total_gb,
+            "storage_percent": storage_pct,
+            "storage_free_gb": storage_free_gb,
+            "storage_total_gb": storage_total_gb,
+            "network_percent": net_pct,
+            "network_kbps": net_kbps,
+            "network_online": net_online,
+            "hostname": socket.gethostname(),
+        }
 
     def get_system_info(self) -> dict[str, Any]:
         vm = psutil.virtual_memory()

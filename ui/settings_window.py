@@ -456,9 +456,9 @@ class SettingsView(QWidget):
         form.setSpacing(12)
 
         self.theme_combo = QComboBox()
-        self.theme_combo.addItem("G.O.A.T Crimson & Cyan HUD (Default)", "goat_crimson")
-        self.theme_combo.addItem("Nebula Cyan HUD", "nebula_blue")
-        self.theme_combo.addItem("Stealth Crimson", "stealth_dark")
+        self.theme_combo.addItem("Rocket Tactical Cyan (Default)", "rocket_cyber_cyan")
+        self.theme_combo.addItem("Electric Blue Ops", "nebula_blue")
+        self.theme_combo.addItem("Rocket Crimson Alert", "goat_crimson")
         form.addRow("Interface Theme:", self.theme_combo)
 
         self.quality_combo = QComboBox()
@@ -469,6 +469,13 @@ class SettingsView(QWidget):
 
         self.startup_chk = QCheckBox("Launch Rocket Raccoon automatically when Windows starts")
         form.addRow("Windows Startup:", self.startup_chk)
+
+        self.location_perm_chk = QCheckBox("Allow TODAY panel to display your configured location")
+        form.addRow("Location Permission:", self.location_perm_chk)
+
+        self.location_city_edit = QLineEdit()
+        self.location_city_edit.setPlaceholderText("Optional city label (e.g., New York, US)")
+        form.addRow("Location Label:", self.location_city_edit)
 
         lay.addLayout(form)
         lay.addStretch(1)
@@ -669,6 +676,8 @@ class SettingsView(QWidget):
         q_idx = self.quality_combo.findData(getattr(s, "visual_quality", "balanced"))
         self.quality_combo.setCurrentIndex(q_idx if q_idx >= 0 else 1)
         self.startup_chk.setChecked(s.start_with_windows)
+        self.location_perm_chk.setChecked(getattr(s, "location_permission", False))
+        self.location_city_edit.setText(getattr(s, "location_label", ""))
 
         self.chk_confirm_destructive.setChecked(s.confirm_destructive)
         self.chk_confirm_bulk.setChecked(s.confirm_bulk_operations)
@@ -713,13 +722,15 @@ class SettingsView(QWidget):
         s.wake_word_enabled = self.wake_enabled_chk.isChecked()
         s.wake_word = self.wake_phrase_edit.text().strip() or "hey rocket"
 
-        new_theme = str(self.theme_combo.currentData() or "goat_crimson")
+        new_theme = str(self.theme_combo.currentData() or "rocket_cyber_cyan")
         theme_updated = new_theme != s.theme
         s.theme = new_theme
 
         new_quality = str(self.quality_combo.currentData() or "balanced")
         quality_updated = new_quality != getattr(s, "visual_quality", "balanced")
         s.visual_quality = new_quality
+        s.location_permission = self.location_perm_chk.isChecked()
+        s.location_label = self.location_city_edit.text().strip()
 
         if s.start_with_windows != self.startup_chk.isChecked():
             ok, msg = set_windows_startup(self.startup_chk.isChecked())

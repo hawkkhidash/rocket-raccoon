@@ -291,10 +291,12 @@ class AppSettings:
     vosk_model_path: str = ""
 
     # System & UI
-    theme: str = "goat_crimson"  # goat_crimson | nebula_blue | stealth_dark
+    theme: str = "rocket_cyber_cyan"  # rocket_cyber_cyan | nebula_blue | goat_crimson
     visual_quality: str = "balanced"  # low | balanced | high
     start_with_windows: bool = False
     minimize_to_tray: bool = False
+    location_permission: bool = False
+    location_label: str = ""
 
     # Rocket Vision (Live Screen Awareness & Control)
     vision_quality: str = "balanced"  # low | balanced | high

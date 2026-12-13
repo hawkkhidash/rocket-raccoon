@@ -1,4 +1,4 @@
-"""Headless-safe PySide6 UI instantiation smoke test and resource check."""
+"""Headless-safe PySide6 Command Centre UI smoke, responsiveness, and resource check."""
 
 from __future__ import annotations
 
@@ -51,42 +51,90 @@ class RocketUISmokeTest(unittest.TestCase):
                 wake_listener=wake,
             )
             win.show()
-            # Exercise switching across all 6 sidebar pages
-            for idx in range(6):
-                win._switch_page(idx)
+            app.processEvents()
+
+            # Default screen MUST be the new Command Centre (index 0)
+            self.assertEqual(win.root_stack.currentIndex(), 0)
+            self.assertEqual(win.online_badge.lbl.text(), "● OFFLINE (LOCAL)")
+            self.assertEqual(
+                win.home_view.input_box.placeholderText(),
+                "Awaiting orders... How can I help you?",
+            )
+
+            # Verify Left 3 panels + Right 3 panels & all 7 required Commands
+            expected_cmds = [
+                "tactical_scan",
+                "open_apps",
+                "control_system",
+                "weapons_status",
+                "get_information",
+                "manage_files",
+                "automate_tasks",
+            ]
+            for cmd_key in expected_cmds:
+                self.assertIn(cmd_key, win.home_view.commands_panel.buttons)
+
+            # Verify responsive geometry across desktop resolutions (no overlaps & Command Bar accessible)
+            for rw, rh in [(1920, 1080), (1600, 900), (1366, 768), (1024, 600)]:
+                win.resize(rw, rh)
                 app.processEvents()
+                lg = win.home_view.left_container.geometry()
+                cg = win.home_view.center_stack.geometry()
+                rg = win.home_view.right_container.geometry()
+                bg = win.home_view.input_pill.geometry()
+                self.assertLessEqual(lg.right(), cg.left() + 2)
+                self.assertLessEqual(cg.right(), rg.left() + 2)
+                self.assertTrue(win.home_view.input_pill.isVisible())
+                self.assertLessEqual(bg.bottom(), win.home_view.height())
 
-            self.assertEqual(win.stack.count(), 6)
-            self.assertEqual(win.online_badge.text(), "● OFFLINE (LOCAL)")
+            # Exercise TACTICAL SCAN + every interactive overlay + return cleanly
+            win._on_command_shortcut("tactical_scan")
+            app.processEvents()
+            self.assertIn("TACTICAL SCAN COMPLETE", win.home_view.current_response_label.text())
 
-            # Roast button defaults to blue (active=false), turns red (active=true) when engaged
-            self.assertEqual(str(win.roast_btn.property("active")), "false")
-            self.assertFalse(personality.roast_mode)
-            # Exercise Viseme mouth shapes (A wide open, O rounded, E teeth spread, M pressed) & 6 visual states
+            for ov_key in (
+                "open_apps",
+                "control_system",
+                "weapons_status",
+                "get_information",
+                "manage_files",
+                "automate_tasks",
+                "settings",
+            ):
+                win.open_command_overlay(ov_key)
+                app.processEvents()
+                self.assertEqual(win.root_stack.currentIndex(), 1)
+                self.assertFalse(win.home_view.orb._timer.isActive())  # paused when overlay covers home
+                win.close_overlay()
+                app.processEvents()
+                self.assertEqual(win.root_stack.currentIndex(), 0)
+                self.assertTrue(win.home_view.orb._timer.isActive())
+
+            # Exercise Viseme mouth shapes & 7 visual states
             orb = win.home_view.orb
             orb.set_state("Speaking")
-            orb.set_speech_viseme(0.92, 0.05, 0.35, 0.0, 0.95)  # A
+            orb.set_speech_viseme(0.92, 0.05, 0.35, 0.0, 0.95)
             for _ in range(5):
                 orb._tick()
             self.assertGreater(orb._mouth_open, 0.50)
 
-            orb.set_speech_viseme(0.60, -0.40, 0.05, 0.0, 0.85)  # O/U rounded
+            orb.set_speech_viseme(0.60, -0.40, 0.05, 0.0, 0.85)
             for _ in range(5):
                 orb._tick()
             self.assertLess(orb._spread_x, -0.20)
 
-            orb.set_speech_viseme(0.22, 0.32, 0.90, 0.0, 0.60)  # S/Z teeth
+            orb.set_speech_viseme(0.22, 0.32, 0.90, 0.0, 0.60)
             for _ in range(5):
                 orb._tick()
             self.assertGreater(orb._teeth, 0.55)
 
-            for st in ("Listening", "Thinking", "Executing", "Error", "Idle"):
+            for st in ("Listening", "Thinking", "Executing", "Error", "Success", "Idle"):
                 win.home_view.set_status(st)
                 orb._tick()
                 app.processEvents()
             self.assertEqual(orb._state, "Idle")
 
-            # Visual quality presets ("low", "balanced", "high") update stage, orb & pill + timer pauses on hide
+            # Visual quality presets ("low", "balanced", "high")
             for q in ("low", "high", "balanced"):
                 win.apply_visual_quality(q)
                 app.processEvents()
@@ -94,13 +142,9 @@ class RocketUISmokeTest(unittest.TestCase):
                 self.assertEqual(win.stage_backdrop._quality, q)
                 self.assertEqual(win.home_view.input_pill._quality, q)
 
-            win._switch_page(2)  # Hiding Home page pauses Orb animation timer cleanly
-            app.processEvents()
-            self.assertFalse(orb._timer.isActive())
-            win._switch_page(0)
-            app.processEvents()
-            self.assertTrue(orb._timer.isActive())
-
+            # Roast Armory toggle
+            self.assertEqual(str(win.roast_btn.property("active")), "false")
+            self.assertFalse(personality.roast_mode)
             win._trigger_roast_mode()
             self.assertEqual(str(win.roast_btn.property("active")), "true")
             self.assertTrue(personality.roast_mode)

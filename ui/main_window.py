@@ -1,12 +1,11 @@
-"""Main PySide6 desktop window orchestrating Rocket Raccoon UI, AI brain, voice, and tools."""
+"""ROCKET AI — Main Desktop Command Centre Window orchestrating UI, AI brain, voice, vision, and tools."""
 
 from __future__ import annotations
 
-import math
 import threading
 
-from PySide6.QtCore import QObject, QPoint, QPointF, QRectF, QSize, QThread, QTimer, Qt, Signal, Slot
-from PySide6.QtGui import QColor, QIcon, QKeySequence, QLinearGradient, QPainter, QPen, QPixmap, QPolygonF, QRadialGradient, QShortcut
+from PySide6.QtCore import QObject, QPoint, QThread, QTimer, Qt, Signal, Slot
+from PySide6.QtGui import QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -31,13 +30,7 @@ from ui.chat_history_view import ChatHistoryView
 from ui.chat_widget import HomeChatWidget
 from ui.confirm_dialog import ConfirmationBridge
 from ui.file_manager_view import FileManagerView
-from ui.hud_widgets import (
-    GoatNavButton,
-    GoatSidebarFrame,
-    GoatWindowControlsFrame,
-    HexOnlineBadge,
-    make_hud_icon,
-)
+from ui.hud_widgets import CommandStageBackdrop, TacticalMicroStatusPill, make_tactical_icon
 from ui.pc_info_view import PCInfoView
 from ui.settings_window import SettingsView
 from ui.styles import build_stylesheet, get_palette
@@ -114,247 +107,72 @@ class _StartupHealthWorker(QThread):
         self.completed.emit(self.ai.last_connection_ok, self.ai.last_status_message)
 
 
-class _GoatStageBackdrop(QFrame):
-    """Paints deep cobalt-blue & fiery crimson contrast lighting, glossy wet floor, and multi-pass AI podium (cached)."""
+class _WeaponsArmoryPanel(QWidget):
+    """Visual/theme Cyber Defense Armory status overlay (strictly non-physical safety telemetry)."""
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    roast_toggled = Signal()
+
+    def __init__(self, config: ConfigManager, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self._cached_bg: QPixmap | None = None
-        self._cached_key: tuple[int, int, float, str] | None = None
-        self._quality = "balanced"
+        self.config = config
+        self._roast_armed = False
 
-    def set_quality(self, quality: str) -> None:
-        q = quality if quality in ("low", "balanced", "high") else "balanced"
-        if q != self._quality:
-            self._quality = q
-            self._cached_key = None
-            self.update()
+        root = QVBoxLayout(self)
+        root.setContentsMargins(20, 16, 20, 16)
+        root.setSpacing(12)
 
-    def paintEvent(self, event) -> None:  # noqa: N802
-        dpr = float(self.devicePixelRatioF())
-        key = (self.width(), self.height(), dpr, self._quality)
-        if self._cached_bg is None or self._cached_key != key:
-            self._cached_bg = self._render_static_backdrop(self.width(), self.height(), dpr, self._quality)
-            self._cached_key = key
+        banner = QFrame()
+        banner.setStyleSheet(
+            "QFrame { background-color: rgba(255, 48, 79, 0.10); "
+            "border: 1px solid rgba(255, 48, 79, 0.55); border-radius: 10px; padding: 10px; }"
+        )
+        b_lay = QVBoxLayout(banner)
+        hdr = QLabel("CYBER ARMORY & SAFETY TELEMETRY (VISUAL INTERFACE)")
+        hdr.setStyleSheet("color: #FF6B85; font-size: 13px; font-weight: 800; letter-spacing: 1px; background: transparent;")
+        note = QLabel(
+            "Physical weapons systems are not present or controllable on desktop hardware. "
+            "This tactical module monitors Rocket's live digital protection layers and Roast Mode."
+        )
+        note.setWordWrap(True)
+        note.setStyleSheet("color: #E8F6FF; font-size: 12px; background: transparent;")
+        b_lay.addWidget(hdr)
+        b_lay.addWidget(note)
+        root.addWidget(banner)
 
-        painter = QPainter(self)
-        clip = event.rect()
-        src = QRectF(clip.x() * dpr, clip.y() * dpr, clip.width() * dpr, clip.height() * dpr)
-        painter.drawPixmap(QRectF(clip), self._cached_bg, src)
+        self.status_list_lbl = QLabel()
+        self.status_list_lbl.setWordWrap(True)
+        self.status_list_lbl.setStyleSheet(
+            "background-color: rgba(4, 15, 32, 0.80); border: 1px solid rgba(0, 217, 255, 0.35); "
+            "border-radius: 10px; padding: 14px; color: #BAEFFF; font-size: 12.5px;"
+        )
+        root.addWidget(self.status_list_lbl)
 
-    @staticmethod
-    def _render_static_backdrop(width: int, height: int, dpr: float, quality: str = "balanced") -> QPixmap:
-        pix = QPixmap(max(1, int(round(width * dpr))), max(1, int(round(height * dpr))))
-        pix.setDevicePixelRatio(dpr)
-        p = QPainter(pix)
-        p.setRenderHint(QPainter.Antialiasing)
-        w, h = float(width), float(height)
-        bounds = QRectF(0, 0, w, h)
+        self.roast_toggle_btn = QPushButton("ENGAGE ROAST ARMORY MODE")
+        self.roast_toggle_btn.setObjectName("DangerButton")
+        self.roast_toggle_btn.setCursor(Qt.PointingHandCursor)
+        self.roast_toggle_btn.clicked.connect(self.roast_toggled.emit)
+        root.addWidget(self.roast_toggle_btn)
+        root.addStretch(1)
+        self.refresh_status(False)
 
-        # Ultra-deep pitch-black obsidian backdrop for dramatic neon contrast
-        bg = QLinearGradient(0, 0, w, h)
-        bg.setColorAt(0.0, QColor("#010206"))
-        bg.setColorAt(0.5, QColor("#02050D"))
-        bg.setColorAt(1.0, QColor("#010205"))
-        p.fillRect(bounds, bg)
-
-        # High-contrast fiery crimson (left) & deep cobalt-blue/cyan (right) atmospheric blooms
-        l_glow = QRadialGradient(QPointF(w * 0.25, h * 0.43), w * 0.42)
-        l_glow.setColorAt(0.0, QColor(255, 10, 34, 88))
-        l_glow.setColorAt(0.45, QColor(200, 8, 28, 34))
-        l_glow.setColorAt(1.0, QColor(200, 8, 28, 0))
-        p.setPen(Qt.NoPen)
-        p.setBrush(l_glow)
-        p.drawRect(bounds)
-
-        r_glow = QRadialGradient(QPointF(w * 0.75, h * 0.43), w * 0.42)
-        r_glow.setColorAt(0.0, QColor(0, 120, 255, 86))
-        r_glow.setColorAt(0.45, QColor(0, 195, 255, 32))
-        r_glow.setColorAt(1.0, QColor(0, 195, 255, 0))
-        p.setBrush(r_glow)
-        p.drawRect(bounds)
-
-        # Upper corner sharp cyber light streaks
-        for x0, x1, col, lw in [
-            (0.04, 0.15, QColor(255, 20, 48, 70), 2.4),
-            (0.09, 0.19, QColor(255, 20, 48, 38), 1.6),
-            (0.86, 0.75, QColor(0, 195, 255, 65), 2.4),
-            (0.92, 0.82, QColor(0, 140, 255, 36), 1.6),
-        ]:
-            p.setPen(QPen(col, lw))
-            p.drawLine(QPointF(w * x0, 0), QPointF(w * x1, h * 0.17))
-
-        # --- Red-Marked Lower AI Podium & Glossy Reflective Floor Stage (y = 70%..100%) ---
-        floor_top = h * 0.70
-        floor_y = h * 0.855
-        cx = w * 0.50
-
-        floor_bg = QLinearGradient(0, floor_top, 0, h)
-        floor_bg.setColorAt(0.0, QColor(1, 3, 8, 0))
-        floor_bg.setColorAt(0.28, QColor(2, 6, 16, 200))
-        floor_bg.setColorAt(0.68, QColor(4, 9, 22, 240))
-        floor_bg.setColorAt(1.0, QColor(1, 2, 5, 254))
-        p.setPen(Qt.NoPen)
-        p.setBrush(floor_bg)
-        p.drawRect(0, int(floor_top), int(w), int(h - floor_top))
-
-        # Receding subtle radial floor perspective grid lines
-        for ang_deg in range(-75, 80, 15):
-            rad = math.radians(ang_deg)
-            x_end = cx + math.sin(rad) * w * 0.65
-            y_end = h
-            grid_g = QLinearGradient(cx, h * 0.76, x_end, y_end)
-            grid_g.setColorAt(0.0, QColor(0, 220, 255, 45))
-            grid_g.setColorAt(0.5, QColor(255, 32, 60, 25))
-            grid_g.setColorAt(1.0, QColor(0, 0, 0, 0))
-            p.setPen(QPen(grid_g, 1.0))
-            p.drawLine(QPointF(cx, h * 0.76), QPointF(x_end, y_end))
-
-        # Additive photographic long-exposure light effects on floor & AI podium
-        p.save()
-        p.setCompositionMode(QPainter.CompositionMode_Plus)
-        p.setPen(Qt.NoPen)
-
-        # Deep blue & fiery crimson wet-floor reflection pools
-        for rx_off, ry_off, rx_s, ry_s, col in [
-            (-0.26, 0.02, 0.18, 0.08, QColor(0, 130, 255, 90)),
-            (0.26, 0.02, 0.18, 0.08, QColor(0, 165, 255, 95)),
-            (-0.15, 0.05, 0.16, 0.07, QColor(255, 16, 42, 115)),
-            (0.15, 0.05, 0.16, 0.07, QColor(255, 16, 42, 100)),
-            (-0.18, 0.095, 0.14, 0.055, QColor(255, 22, 48, 125)),  # Left under pill
-            (0.18, 0.095, 0.14, 0.055, QColor(255, 22, 48, 120)),   # Right under pill
-            (0.0, 0.095, 0.22, 0.048, QColor(0, 175, 255, 85)),    # Cyan center sheen under pill
-        ]:
-            pg = QRadialGradient(QPointF(cx + w * rx_off, floor_y + h * ry_off), w * rx_s)
-            pg.setColorAt(0.0, col)
-            c0 = QColor(col)
-            c0.setAlpha(0)
-            pg.setColorAt(1.0, c0)
-            p.setBrush(pg)
-            p.drawEllipse(QPointF(cx + w * rx_off, floor_y + h * ry_off), w * rx_s, h * ry_s)
-
-        # Multi-pass NEON floor podium rings (base full ring + bright long-exposure arc hotspots)
-        p.setBrush(Qt.NoBrush)
-        ring_specs = [
-            (0.45, 0.112, QColor(0, 130, 255), QColor(140, 235, 255), 1.3, 45),
-            (0.39, 0.096, QColor(0, 175, 255), QColor(215, 250, 255), 2.8, 175),
-            (0.34, 0.082, QColor(255, 16, 42), QColor(255, 210, 218), 2.8, 195),
-            (0.27, 0.062, QColor(0, 210, 255), QColor(235, 252, 255), 2.6, 210),
-            (0.20, 0.044, QColor(255, 22, 48), QColor(255, 225, 232), 2.6, 225),
-            (0.13, 0.028, QColor(0, 235, 255), QColor(245, 255, 255), 2.2, 235),
-        ]
-        for rx_f, ry_f, neon_c, core_c, lw, alpha in ring_specs:
-            r_rect = QRectF(cx - w * rx_f, floor_y - h * ry_f, w * rx_f * 2.0, h * ry_f * 2.0)
-            bloom_c = QColor(neon_c)
-            bloom_c.setAlpha(min(95, alpha // 2))
-            p.setPen(QPen(bloom_c, lw * 4.5))
-            p.drawEllipse(r_rect)
-            tube_c = QColor(neon_c)
-            tube_c.setAlpha(alpha)
-            p.setPen(QPen(tube_c, lw))
-            p.drawEllipse(r_rect)
-            if lw >= 2.2:
-                fil_c = QColor(core_c)
-                fil_c.setAlpha(int(alpha * 0.85))
-                p.setPen(QPen(fil_c, 0.95))
-                p.drawEllipse(r_rect)
-
-        # Long-exposure front-curve arc hotspots on floor rings (bright cyan & crimson flares)
-        floor_arc_flares = [] if quality == "low" else [
-            (0.39, 0.096, 195, 42, QColor(0, 210, 255)),
-            (0.39, 0.096, 305, 42, QColor(0, 210, 255)),
-            (0.34, 0.082, 215, 52, QColor(255, 28, 56)),
-            (0.34, 0.082, 278, 48, QColor(255, 28, 56)),
-            (0.27, 0.062, 185, 38, QColor(0, 235, 255)),
-            (0.27, 0.062, 318, 38, QColor(0, 235, 255)),
-        ]
-        if quality == "high":
-            # Rising holographic light pillars / floor reflections beneath voice bar in High quality
-            for bx_off, bcol in [(-0.22, QColor(255, 24, 52, 42)), (0.22, QColor(0, 210, 255, 42)), (0.0, QColor(0, 230, 255, 55))]:
-                bx = cx + w * bx_off
-                beam_g = QLinearGradient(bx, floor_y + h * 0.04, bx, floor_top - h * 0.04)
-                beam_g.setColorAt(0.0, bcol)
-                beam_g.setColorAt(1.0, QColor(0, 0, 0, 0))
-                p.setPen(Qt.NoPen)
-                p.setBrush(beam_g)
-                p.drawPolygon(
-                    QPolygonF([
-                        QPointF(bx - w * 0.03, floor_y + h * 0.04),
-                        QPointF(bx + w * 0.03, floor_y + h * 0.04),
-                        QPointF(bx + w * 0.07, floor_top - h * 0.04),
-                        QPointF(bx - w * 0.07, floor_top - h * 0.04),
-                    ])
-                )
-            p.setBrush(Qt.NoBrush)
-        for rx_f, ry_f, start_d, span_d, fc in floor_arc_flares:
-            arc_r = QRectF(cx - w * rx_f, floor_y - h * ry_f, w * rx_f * 2.0, h * ry_f * 2.0)
-            f_bloom = QColor(fc)
-            f_bloom.setAlpha(110)
-            p.setPen(QPen(f_bloom, 12.0, Qt.SolidLine, Qt.RoundCap))
-            p.drawArc(arc_r, start_d * 16, span_d * 16)
-            p.setPen(QPen(QColor(245, 252, 255, 225), 2.2, Qt.SolidLine, Qt.RoundCap))
-            p.drawArc(arc_r, (start_d + span_d // 4) * 16, (span_d // 2) * 16)
-
-        # Raised central AI Emitter Podium Pedestal + horizontal anamorphic lens flare streak
-        ped_y = h * 0.778
-        p.setBrush(QColor(6, 12, 26, 200))
-        p.setPen(QPen(QColor(0, 230, 255, 235), 2.2))
-        p.drawEllipse(QPointF(cx, ped_y), w * 0.095, h * 0.024)
-        p.setPen(QPen(QColor(255, 24, 52, 245), 2.4))
-        p.drawEllipse(QPointF(cx, ped_y - 2.0), w * 0.068, h * 0.017)
-
-        # White-hot AI Podium Core Emitter + horizontal anamorphic laser streak
-        hot = QRadialGradient(QPointF(cx, ped_y - 3.0), w * 0.095)
-        hot.setColorAt(0.0, QColor(255, 255, 255, 255))
-        hot.setColorAt(0.20, QColor(255, 45, 75, 235))
-        hot.setColorAt(0.55, QColor(0, 210, 255, 145))
-        hot.setColorAt(1.0, QColor(0, 210, 255, 0))
-        p.setPen(Qt.NoPen)
-        p.setBrush(hot)
-        p.drawEllipse(QPointF(cx, ped_y - 3.0), w * 0.095, h * 0.026)
-
-        flare_line = QLinearGradient(cx - w * 0.22, ped_y - 2.0, cx + w * 0.22, ped_y - 2.0)
-        flare_line.setColorAt(0.0, QColor(255, 40, 70, 0))
-        flare_line.setColorAt(0.35, QColor(255, 60, 90, 140))
-        flare_line.setColorAt(0.50, QColor(255, 255, 255, 240))
-        flare_line.setColorAt(0.65, QColor(0, 230, 255, 140))
-        flare_line.setColorAt(1.0, QColor(0, 230, 255, 0))
-        p.setPen(QPen(flare_line, 2.2))
-        p.drawLine(QPointF(cx - w * 0.22, ped_y - 2.0), QPointF(cx + w * 0.22, ped_y - 2.0))
-
-        # Scattered glowing red & electric-blue floor micro-sparks around podium
-        p.setPen(Qt.NoPen)
-        floor_sparks = [
-            (0.21, 0.90, "#00EAFF", 2.2),
-            (0.25, 0.94, "#FF2440", 2.4),
-            (0.28, 0.83, "#FF2440", 2.0),
-            (0.33, 0.95, "#FF3850", 2.4),
-            (0.37, 0.81, "#60D8FF", 1.8),
-            (0.43, 0.96, "#FFFFFF", 2.0),
-            (0.57, 0.96, "#FF3850", 2.0),
-            (0.62, 0.81, "#00EAFF", 1.9),
-            (0.67, 0.94, "#00B8FF", 2.4),
-            (0.72, 0.84, "#FF2440", 2.0),
-            (0.76, 0.92, "#00EAFF", 2.2),
-            (0.81, 0.95, "#00B8FF", 1.8),
-            (0.16, 0.95, "#FF2440", 1.8),
-        ]
-        for fx, fy, fcol, fr in floor_sparks:
-            p.setBrush(QColor(fcol))
-            p.drawEllipse(QPointF(w * fx, h * fy), fr, fr * 0.78)
-
-        p.restore()
-
-        # Outer window neon border
-        p.setBrush(Qt.NoBrush)
-        p.setPen(QPen(QColor(0, 215, 255, 175), 1.5))
-        p.drawRect(1, 1, int(w) - 2, int(h) - 2)
-        p.end()
-        return pix
+    def refresh_status(self, roast_active: bool) -> None:
+        self._roast_armed = roast_active
+        s = self.config.settings
+        self.status_list_lbl.setText(
+            f"• Search Permission Gate: ARMED (blocks automatic background searches & NetMirror loops)\n"
+            f"• Destructive Action Guard: {'ACTIVE' if s.confirm_destructive else 'PERMISSIVE'}\n"
+            f"• App Close Confirmation: {'ACTIVE' if s.confirm_app_close else 'PERMISSIVE'}\n"
+            f"• Vision Privacy Masking: {'ACTIVE' if getattr(s, 'vision_privacy_redaction', True) else 'OFF'}\n"
+            f"• Weapons Control Capability: VISUAL / THEME HUD ONLY (Not Implemented for Hardware)\n"
+            f"• Personality Roast Armory: {'🔥 ARMED (SAVAGE)' if roast_active else '🛡 STANDBY (SPICY)'}"
+        )
+        self.roast_toggle_btn.setText(
+            "DISENGAGE ROAST ARMORY MODE" if roast_active else "ENGAGE ROAST ARMORY MODE"
+        )
 
 
 class RocketMainWindow(QMainWindow):
-    """Complete Rocket Raccoon desktop window."""
+    """Complete ROCKET AI Command Centre Window."""
 
     def __init__(
         self,
@@ -387,22 +205,21 @@ class RocketMainWindow(QMainWindow):
         self._worker: _AIWorker | None = None
         self._detached_workers: list[_AIWorker] = []
         self._health_worker: _StartupHealthWorker | None = None
+        self._roast_mode = False
 
-        self.setWindowTitle("ROCKET RACCOON — G.O.A.T Desktop AI")
+        self.setWindowTitle("ROCKET AI — Tactical Command Centre")
         self.tools.windows.set_self_hwnd(int(self.winId()))
         self.setWindowFlags(Qt.Window | Qt.FramelessWindowHint)
-        self.resize(1280, 720)
-        self.setMinimumSize(1024, 576)
+        self.resize(1366, 768)
+        self.setMinimumSize(1024, 600)
 
         icon_path = self.config.bundle_root / "ui" / "assets" / "rocket_icon.svg"
         if icon_path.exists():
             self.setWindowIcon(QIcon(str(icon_path)))
 
-        # Thread-safe UI confirmation bridge for sensitive tool actions
         self.confirm_bridge = ConfirmationBridge(self)
         self.tools.guard.set_confirm_callback(self.confirm_bridge.ask_user)
 
-        # Voice & Vision bridges
         self.voice_bridge = _VoiceBridge(self)
         self.vision_bridge = _VisionBridge(self)
 
@@ -411,178 +228,147 @@ class RocketMainWindow(QMainWindow):
         self._wire_vision_signals()
         self.apply_theme(self.config.settings.theme)
         self.apply_visual_quality(getattr(self.config.settings, "visual_quality", "balanced"))
+        self.home_view.today_panel.configure_privacy(
+            bool(getattr(self.config.settings, "location_permission", False)),
+            str(getattr(self.config.settings, "location_label", "")),
+        )
         self._load_initial_conversation()
         self._refresh_footer_and_header()
         QTimer.singleShot(1200, self._sync_wake_word)
-        self._sync_wake_word()
+        QTimer.singleShot(300, self._run_startup_health_check)
 
     # --- UI Construction ---------------------------------------------------------
 
     def _build_ui(self) -> None:
-        self.stage_backdrop = _GoatStageBackdrop()
-        shell = self.stage_backdrop
-        shell.setObjectName("MainShell")
-        self.setCentralWidget(shell)
+        self.stage_backdrop = CommandStageBackdrop()
+        self.stage_backdrop.setObjectName("MainShell")
+        self.setCentralWidget(self.stage_backdrop)
 
-        outer = QVBoxLayout(shell)
+        outer = QVBoxLayout(self.stage_backdrop)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
 
-        # A. G.O.A.T Header Bar (nothing more, nothing less)
+        # Ultra-minimal transparent corner micro-controls strip (preserves pure full-screen HUD aesthetic)
         self.header_bar = QFrame()
-        self.header_bar.setObjectName("HeaderBar")
-        self.header_bar.setFixedHeight(58)
-        self.header_bar.setStyleSheet("QFrame#HeaderBar { background: transparent; border: none; }")
+        self.header_bar.setObjectName("TopMicroBar")
+        self.header_bar.setFixedHeight(36)
+        self.header_bar.setStyleSheet("QFrame#TopMicroBar { background: transparent; border: none; }")
         h_lay = QHBoxLayout(self.header_bar)
-        h_lay.setContentsMargins(20, 10, 18, 2)
-        h_lay.setSpacing(10)
+        h_lay.setContentsMargins(18, 6, 16, 0)
+        h_lay.setSpacing(8)
 
-        brand_col = QVBoxLayout()
-        brand_col.setSpacing(3)
-        brand_row = QHBoxLayout()
-        brand_row.setSpacing(10)
+        self.online_badge = TacticalMicroStatusPill("● OFFLINE (LOCAL)")
 
-        logo_lbl = QLabel()
-        logo_lbl.setFixedSize(40, 40)
-        logo_lbl.setStyleSheet("background: transparent;")
-        logo_png = self.config.bundle_root / "ui" / "assets" / "rocket_logo.png"
-        if logo_png.exists():
-            logo_lbl.setPixmap(
-                QPixmap(str(logo_png)).scaled(40, 40, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-            )
-
-        title_lbl = QLabel("G.O.A.T")
-        title_lbl.setStyleSheet(
-            "color: #F4F8FF; font-size: 22px; font-weight: 900; font-style: italic; "
-            "letter-spacing: 2.5px; background: transparent;"
+        self.settings_btn = QPushButton(" Settings")
+        self.settings_btn.setFixedHeight(26)
+        self.settings_btn.setCursor(Qt.PointingHandCursor)
+        self.settings_btn.setIcon(make_tactical_icon("settings", "#00D9FF", 14))
+        self.settings_btn.setStyleSheet(
+            "QPushButton { background-color: rgba(4, 15, 32, 0.72); color: #BAEFFF; "
+            "border: 1px solid rgba(0, 217, 255, 0.36); border-radius: 13px; padding: 0 10px; "
+            "font-size: 10.5px; font-weight: 700; }"
+            "QPushButton:hover { border-color: #00D9FF; background-color: rgba(0, 217, 255, 0.18); color: #FFFFFF; }"
         )
-        slash1 = QLabel("//")
-        slash1.setStyleSheet(
-            "color: #FF243C; font-size: 17px; font-weight: 900; font-style: italic; background: transparent;"
-        )
-        slash2 = QLabel("/")
-        slash2.setStyleSheet(
-            "color: #00E5FF; font-size: 17px; font-weight: 900; font-style: italic; background: transparent;"
-        )
-        brand_row.addWidget(logo_lbl)
-        brand_row.addWidget(title_lbl)
-        brand_row.addWidget(slash1)
-        brand_row.addWidget(slash2)
+        self.settings_btn.clicked.connect(lambda: self.open_command_overlay("settings"))
 
-        laser_line = QFrame()
-        laser_line.setFixedHeight(2)
-        laser_line.setFixedWidth(250)
-        laser_line.setStyleSheet(
-            "background-color: qlineargradient(x1:0,y1:0,x2:1,y2:0, "
-            "stop:0 #FF243C, stop:0.65 #FF3048, stop:0.9 #00E5FF, stop:1 rgba(0,229,255,0)); border: none;"
-        )
-        brand_col.addLayout(brand_row)
-        brand_col.addWidget(laser_line)
+        self.roast_btn = QPushButton("ROAST")
+        self.roast_btn.setFixedHeight(26)
+        self.roast_btn.setCursor(Qt.PointingHandCursor)
+        self.roast_btn.setProperty("active", "false")
+        self.roast_btn.setToolTip("Toggle Roast Mode")
+        self._style_roast_micro_btn(False)
+        self.roast_btn.clicked.connect(self._trigger_roast_mode)
 
-        self.online_badge = HexOnlineBadge("● OFFLINE")
-
-        # Permanent header LIVE indicator when Rocket Vision is sharing/paused (visible on every page)
         self.header_vision_pill = QPushButton("● LIVE VISION  ✕")
-        self.header_vision_pill.setToolTip("Rocket Vision is sharing your screen — Click to stop immediately")
         self.header_vision_pill.setFixedHeight(26)
-        self.header_vision_pill.setStyleSheet(
-            "QPushButton { background-color: rgba(255, 28, 52, 0.24); color: #FF8A9A; "
-            "border: 1.5px solid #FF2A4B; border-radius: 13px; padding: 2px 12px; "
-            "font-size: 10.5px; font-weight: 800; letter-spacing: 0.8px; }"
-            "QPushButton:hover { background-color: #FF243C; color: #FFFFFF; }"
-        )
         self.header_vision_pill.setVisible(False)
         self.header_vision_pill.clicked.connect(self._stop_rocket_vision)
 
-        # Chamfered top-right window control HUD group
-        win_box = GoatWindowControlsFrame()
-        win_box.setFixedSize(124, 34)
+        self.feed_toggle_btn = QPushButton("Log")
+        self.feed_toggle_btn.setFixedHeight(26)
+        self.feed_toggle_btn.setCursor(Qt.PointingHandCursor)
+        self.feed_toggle_btn.setToolTip("Toggle Conversation Feed on Center Stage")
+        self.feed_toggle_btn.setStyleSheet(
+            "QPushButton { background-color: rgba(4, 15, 32, 0.72); color: #98EEFF; "
+            "border: 1px solid rgba(0, 217, 255, 0.36); border-radius: 13px; padding: 0 10px; "
+            "font-size: 10.5px; font-weight: 700; }"
+            "QPushButton:hover { border-color: #00D9FF; color: #FFFFFF; }"
+        )
+        self.feed_toggle_btn.clicked.connect(self._toggle_center_feed)
+
+        # Minimal top-right window controls
+        win_box = QFrame()
+        win_box.setFixedSize(102, 26)
+        win_box.setStyleSheet(
+            "QFrame { background-color: rgba(4, 15, 32, 0.78); "
+            "border: 1px solid rgba(0, 217, 255, 0.42); border-radius: 13px; }"
+        )
         wb_lay = QHBoxLayout(win_box)
-        wb_lay.setContentsMargins(10, 3, 10, 3)
+        wb_lay.setContentsMargins(6, 0, 6, 0)
         wb_lay.setSpacing(2)
+        for ch, handler, col in [
+            ("—", self.showMinimized, "#9BE8FF"),
+            ("□", self._toggle_maximize, "#9BE8FF"),
+            ("✕", self.close, "#FF6B85"),
+        ]:
+            b = QPushButton(ch)
+            b.setFixedSize(26, 22)
+            b.setCursor(Qt.PointingHandCursor)
+            b.setStyleSheet(
+                f"QPushButton {{ border: none; background: transparent; color: {col}; font-weight: 800; padding: 0; }}"
+                "QPushButton:hover { color: #FFFFFF; }"
+            )
+            b.clicked.connect(handler)
+            wb_lay.addWidget(b)
 
-        min_btn = QPushButton("—")
-        min_btn.setObjectName("WindowControl")
-        min_btn.setStyleSheet("border: none; background: transparent; color: #C7D7EE; font-weight: 700;")
-        min_btn.clicked.connect(self.showMinimized)
-
-        sep1 = QFrame()
-        sep1.setFixedWidth(1)
-        sep1.setStyleSheet("background: rgba(0, 229, 255, 0.35); border: none;")
-
-        max_btn = QPushButton("□")
-        max_btn.setObjectName("WindowControl")
-        max_btn.setStyleSheet("border: none; background: transparent; color: #C7D7EE; font-weight: 700;")
-        max_btn.clicked.connect(self._toggle_maximize)
-
-        sep2 = QFrame()
-        sep2.setFixedWidth(1)
-        sep2.setStyleSheet("background: rgba(0, 229, 255, 0.35); border: none;")
-
-        close_btn = QPushButton("✕")
-        close_btn.setObjectName("WindowClose")
-        close_btn.setStyleSheet("border: none; background: transparent; color: #C7D7EE; font-weight: 700;")
-        close_btn.clicked.connect(self.close)
-
-        wb_lay.addWidget(min_btn, 1)
-        wb_lay.addWidget(sep1)
-        wb_lay.addWidget(max_btn, 1)
-        wb_lay.addWidget(sep2)
-        wb_lay.addWidget(close_btn, 1)
-
-        h_lay.addLayout(brand_col)
-        h_lay.addStretch(1)
         h_lay.addWidget(self.online_badge)
+        h_lay.addWidget(self.settings_btn)
+        h_lay.addWidget(self.roast_btn)
+        h_lay.addStretch(1)
         h_lay.addWidget(self.header_vision_pill)
         h_lay.addStretch(1)
+        h_lay.addWidget(self.feed_toggle_btn)
         h_lay.addWidget(win_box)
         outer.addWidget(self.header_bar)
 
-        # Middle: Floating Angled HUD Sidebar + Center Stacked Views
-        body = QHBoxLayout()
-        body.setContentsMargins(20, 14, 18, 10)
-        body.setSpacing(8)
+        # Primary Stacked Layer: Page 0 = Permanent Futuristic Command Centre, Page 1 = Active Secondary Overlay Drawer
+        self.root_stack = QStackedWidget()
+        self.root_stack.setStyleSheet("background: transparent;")
 
-        # D. Left Floating Angled HUD Sidebar (compactly wrapped around 7 evenly spaced items)
-        sidebar_col = QVBoxLayout()
-        sidebar_col.setContentsMargins(0, 0, 0, 34)
-        sidebar_col.addStretch(1)
-        sidebar = GoatSidebarFrame()
-        sidebar.setFixedWidth(212)
-        s_lay = QVBoxLayout(sidebar)
-        s_lay.setContentsMargins(14, 24, 16, 22)
-        s_lay.setSpacing(7)
-
-        self._nav_buttons: list[QPushButton] = []
-        nav_items = [
-            ("home", "Home", 0),
-            ("commands", "Commands", 1),
-            ("files", "Files", 2),
-            ("apps", "Apps", 3),
-            ("system", "System", 4),
-            ("settings", "Settings", 5),
-        ]
-        for icon_kind, label, page_idx in nav_items:
-            btn = GoatNavButton(label, icon_kind, is_roast=False)
-            btn.setProperty("active", "true" if page_idx == 0 else "false")
-            btn.clicked.connect(lambda _c=False, i=page_idx: self._switch_page(i))
-            s_lay.addWidget(btn)
-            self._nav_buttons.append(btn)
-
-        self._roast_mode = False
-        self.roast_btn = GoatNavButton("Roast", "roast", is_roast=True)
-        self.roast_btn.setProperty("active", "false")
-        self.roast_btn.setToolTip("Toggle Roast Mode (Blue = Off, Red = Active Roasting)")
-        self.roast_btn.clicked.connect(self._trigger_roast_mode)
-        s_lay.addWidget(self.roast_btn)
-        sidebar_col.addWidget(sidebar)
-        sidebar_col.addStretch(1)
-        body.addLayout(sidebar_col)
-
-        # B/C. Center Stacked Views
-        self.stack = QStackedWidget()
-        self.stack.setStyleSheet("background: transparent;")
         self.home_view = HomeChatWidget(self.tools.system)
+        self.root_stack.addWidget(self.home_view)
+
+        # Secondary Overlay Container (rendered seamlessly inside translucent dark HUD panel when a command is clicked)
+        self.overlay_container = QWidget()
+        self.overlay_container.setStyleSheet("background-color: rgba(2, 8, 18, 0.72);")
+        oc_lay = QVBoxLayout(self.overlay_container)
+        oc_lay.setContentsMargins(36, 16, 36, 24)
+        oc_lay.setSpacing(0)
+
+        overlay_surface = QFrame()
+        overlay_surface.setObjectName("OverlaySurface")
+        os_lay = QVBoxLayout(overlay_surface)
+        os_lay.setContentsMargins(16, 12, 16, 14)
+        os_lay.setSpacing(10)
+
+        ov_top = QHBoxLayout()
+        self.overlay_title_lbl = QLabel("COMMAND MODULE")
+        self.overlay_title_lbl.setStyleSheet(
+            "color: #00D9FF; font-size: 15px; font-weight: 800; letter-spacing: 1.5px; background: transparent;"
+        )
+        ov_close_btn = QPushButton("✕ RETURN TO COMMAND CENTRE")
+        ov_close_btn.setObjectName("PrimaryButton")
+        ov_close_btn.setCursor(Qt.PointingHandCursor)
+        ov_close_btn.clicked.connect(self.close_overlay)
+        ov_top.addWidget(self.overlay_title_lbl)
+        ov_top.addStretch(1)
+        ov_top.addWidget(ov_close_btn)
+        os_lay.addLayout(ov_top)
+
+        # Secondary functional views (preserving all existing Rocket AI subsystems)
+        self.overlay_stack = QStackedWidget()
+        self.overlay_stack.setStyleSheet("background: transparent;")
+
         self.history_view = ChatHistoryView(self.conversation, self.memory)
         self.files_view = FileManagerView(self.tools.files, self.tools.guard)
         self.auto_view = AutomationToolsView(self.tools, self.memory)
@@ -595,39 +381,59 @@ class RocketMainWindow(QMainWindow):
             self.tts,
             self.stt,
         )
+        self.weapons_view = _WeaponsArmoryPanel(self.config)
+        self.weapons_view.roast_toggled.connect(self._trigger_roast_mode)
 
-        self.stack.addWidget(self.home_view)      # 0 Home
-        self.stack.addWidget(self.history_view)   # 1 Commands / History
-        self.stack.addWidget(self.files_view)     # 2 Files
-        self.stack.addWidget(self.auto_view)      # 3 Apps / Automation
-        self.stack.addWidget(self.pc_view)        # 4 System
-        self.stack.addWidget(self.settings_view)  # 5 Settings
-        body.addWidget(self.stack, 1)
+        # Map overlay index cleanly for every secondary workflow
+        self.overlay_stack.addWidget(self.history_view)   # 0 GET INFORMATION / Chat History
+        self.overlay_stack.addWidget(self.files_view)     # 1 MANAGE FILES
+        self.overlay_stack.addWidget(self.auto_view)      # 2 OPEN APPS / CONTROL SYSTEM / AUTOMATE TASKS
+        self.overlay_stack.addWidget(self.pc_view)        # 3 SYSTEM HARDWARE TELEMETRY
+        self.overlay_stack.addWidget(self.settings_view)  # 4 SETTINGS
+        self.overlay_stack.addWidget(self.weapons_view)   # 5 WEAPONS STATUS (Cyber Defense HUD)
 
-        outer.addLayout(body, 1)
+        # Sub-navigation strip inside GET INFORMATION so user can switch History <-> Live PC Info easily
+        self.info_switcher = QFrame()
+        self.info_switcher.setStyleSheet("background: transparent;")
+        is_lay = QHBoxLayout(self.info_switcher)
+        is_lay.setContentsMargins(0, 0, 0, 0)
+        is_lay.setSpacing(8)
+        b_hist = QPushButton("Conversation History")
+        b_hist.clicked.connect(lambda: self.overlay_stack.setCurrentWidget(self.history_view))
+        b_pc = QPushButton("Full PC Telemetry")
+        b_pc.clicked.connect(lambda: self.overlay_stack.setCurrentWidget(self.pc_view))
+        b_set = QPushButton("AI & System Settings")
+        b_set.clicked.connect(lambda: self.open_command_overlay("settings"))
+        is_lay.addWidget(b_hist)
+        is_lay.addWidget(b_pc)
+        is_lay.addWidget(b_set)
+        is_lay.addStretch(1)
+        os_lay.addWidget(self.info_switcher)
+        os_lay.addWidget(self.overlay_stack, 1)
 
-        # Hidden status holders for internal state / tooltips (no bottom clutter bar)
+        oc_lay.addWidget(overlay_surface, 1)
+        self.root_stack.addWidget(self.overlay_container)
+        outer.addWidget(self.root_stack, 1)
+
+        # Internal telemetry state holders (accessible to backend/tests)
         self.footer_mic = QLabel("")
         self.footer_ai = QLabel("")
         self.footer_model = QLabel("")
 
-        # Wire Signals
+        # Wire Command Centre signals
         self.home_view.send_requested.connect(self._send_user_message)
         self.home_view.mic_toggled.connect(self._toggle_mic_listening)
         self.home_view.stop_speaking_requested.connect(self._interrupt_rocket)
         self._esc_shortcut = QShortcut(QKeySequence(Qt.Key_Escape), self)
-        self._esc_shortcut.activated.connect(self._interrupt_rocket)
+        self._esc_shortcut.activated.connect(self._on_escape_pressed)
         self.home_view.screen_look_requested.connect(self._trigger_screen_look)
         self.home_view.vision_toggled.connect(self._toggle_rocket_vision)
         self.home_view.vision_pause_toggled.connect(self._toggle_vision_pause)
         self.home_view.vision_stop_requested.connect(self._stop_rocket_vision)
         self.home_view.vision_quality_changed.connect(self._on_vision_quality_changed)
-        self.home_view.open_apps_requested.connect(lambda: self._switch_page(3))
-        self.home_view.open_files_requested.connect(lambda: self._switch_page(2))
-        self.home_view.game_mode_requested.connect(self._trigger_game_mode)
+        self.home_view.command_shortcut_requested.connect(self._on_command_shortcut)
 
         self.auto_view.screen_look_requested.connect(self._trigger_screen_look)
-
         self.history_view.conversation_selected.connect(self._load_conversation_id)
         self.history_view.new_conversation_requested.connect(self._start_new_chat)
 
@@ -635,6 +441,21 @@ class RocketMainWindow(QMainWindow):
         self.settings_view.theme_changed.connect(self.apply_theme)
         self.settings_view.visual_quality_changed.connect(self.apply_visual_quality)
         self.settings_view.history_cleared.connect(self._load_initial_conversation)
+
+    def _style_roast_micro_btn(self, active: bool) -> None:
+        if active:
+            self.roast_btn.setStyleSheet(
+                "QPushButton { background-color: rgba(255, 48, 79, 0.30); color: #FFFFFF; "
+                "border: 1.4px solid #FF304F; border-radius: 13px; padding: 0 11px; "
+                "font-size: 10.5px; font-weight: 800; letter-spacing: 0.8px; }"
+            )
+        else:
+            self.roast_btn.setStyleSheet(
+                "QPushButton { background-color: rgba(4, 15, 32, 0.72); color: #00D9FF; "
+                "border: 1px solid rgba(0, 217, 255, 0.38); border-radius: 13px; padding: 0 11px; "
+                "font-size: 10.5px; font-weight: 800; letter-spacing: 0.8px; }"
+                "QPushButton:hover { border-color: #FF304F; color: #FFD6DE; }"
+            )
 
     # --- Frameless Window Drag & Maximize ----------------------------------------
 
@@ -661,13 +482,72 @@ class RocketMainWindow(QMainWindow):
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802
         self._drag_pos = None
 
-    # --- Navigation & Theme ------------------------------------------------------
+    # --- Command Centre Actions & Overlay Navigation -----------------------------
 
-    def _switch_page(self, index: int) -> None:
-        self.stack.setCurrentIndex(index)
-        for i, btn in enumerate(self._nav_buttons):
-            btn.setProperty("active", "true" if i == index else "false")
-            btn.update()
+    def _toggle_center_feed(self) -> None:
+        self.close_overlay()
+        self.home_view.toggle_feed_page()
+
+    def _on_escape_pressed(self) -> None:
+        if self.root_stack.currentIndex() == 1:
+            self.close_overlay()
+        else:
+            self._interrupt_rocket()
+
+    @Slot(str)
+    def _on_command_shortcut(self, key: str) -> None:
+        if key == "tactical_scan":
+            self._run_tactical_scan()
+        else:
+            self.open_command_overlay(key)
+
+    def _run_tactical_scan(self) -> None:
+        """Execute a live diagnostic system & security posture scan (or analyze Vision screen)."""
+        self.close_overlay()
+        self.home_view.set_status("Executing", "Running Tactical Diagnostic Scan...")
+        tel = self.tools.system.get_live_hud_telemetry()
+        net_lbl = f"Online ({tel['network_kbps']:.1f} KB/s)" if tel["network_online"] else "Offline"
+        vis_lbl = f"LIVE ({self.vision_service.state})" if self.vision_service.is_running else "OFF (Click Eye icon to share)"
+        summary = (
+            f"TACTICAL SCAN COMPLETE — Host `{tel['hostname']}` | "
+            f"CPU: {tel['cpu_percent']}% | RAM: {tel['ram_percent']}% ({tel['ram_used_gb']}/{tel['ram_total_gb']} GB) | "
+            f"Storage: {tel['storage_free_gb']} GB free | Network: {net_lbl} | Screen Vision: {vis_lbl}."
+        )
+        self.home_view.append_message("assistant", summary, tools=["tactical_scan"])
+        self.home_view.set_status("Success", "Tactical Scan nominal")
+        if self.vision_service.is_active:
+            self._send_user_message("Inspect my active screen right now and report any errors or important elements.")
+        else:
+            QTimer.singleShot(1400, lambda: self.home_view.set_status("Idle"))
+
+    def open_command_overlay(self, key: str) -> None:
+        titles = {
+            "open_apps": "OPEN APPS — QUICK LAUNCHER",
+            "control_system": "CONTROL SYSTEM — AUDIO, MEDIA & WINDOWS",
+            "weapons_status": "WEAPONS STATUS — CYBER DEFENSE ARMORY (VISUAL)",
+            "get_information": "GET INFORMATION — CONVERSATIONS & TELEMETRY",
+            "manage_files": "MANAGE FILES — PERMISSION-CONTROLLED EXPLORER",
+            "automate_tasks": "AUTOMATE TASKS — AUDIT LOG & MACROS",
+            "settings": "ROCKET AI — SYSTEM & AI SETTINGS",
+        }
+        self.overlay_title_lbl.setText(titles.get(key, "COMMAND MODULE"))
+        self.info_switcher.setVisible(key == "get_information")
+
+        if key in ("open_apps", "control_system", "automate_tasks"):
+            self.overlay_stack.setCurrentWidget(self.auto_view)
+        elif key == "manage_files":
+            self.overlay_stack.setCurrentWidget(self.files_view)
+        elif key == "get_information":
+            self.overlay_stack.setCurrentWidget(self.history_view)
+        elif key == "weapons_status":
+            self.weapons_view.refresh_status(self._roast_mode)
+            self.overlay_stack.setCurrentWidget(self.weapons_view)
+        elif key == "settings":
+            self.overlay_stack.setCurrentWidget(self.settings_view)
+        self.root_stack.setCurrentIndex(1)
+
+    def close_overlay(self) -> None:
+        self.root_stack.setCurrentIndex(0)
 
     def apply_theme(self, theme_name: str) -> None:
         self.setStyleSheet(build_stylesheet(theme_name))
@@ -680,9 +560,24 @@ class RocketMainWindow(QMainWindow):
         self.home_view.set_visual_quality(q)
 
     def _on_settings_applied(self) -> None:
+        self.home_view.today_panel.configure_privacy(
+            bool(getattr(self.config.settings, "location_permission", False)),
+            str(getattr(self.config.settings, "location_label", "")),
+        )
         self._refresh_footer_and_header()
         self.files_view.refresh_directory()
         self._sync_wake_word()
+        self._run_startup_health_check()
+
+    def _run_startup_health_check(self) -> None:
+        if not self.config.has_api_credentials():
+            self._refresh_footer_and_header()
+            return
+        if self._health_worker and self._health_worker.isRunning():
+            return
+        self._health_worker = _StartupHealthWorker(self.ai_engine)
+        self._health_worker.completed.connect(lambda _ok, _msg: self._refresh_footer_and_header())
+        self._health_worker.start()
 
     def _refresh_footer_and_header(self) -> None:
         online = self.config.has_api_credentials() and self.ai_engine.last_connection_ok
@@ -696,9 +591,7 @@ class RocketMainWindow(QMainWindow):
             self.online_badge.set_online_state("● OFFLINE (LOCAL)", False)
             self.footer_ai.setText("AI: Offline (Set API Key in Settings)")
 
-        self.online_badge.setToolTip(
-            f"{self.footer_ai.text()} | Model: {self.config.settings.model}"
-        )
+        self.online_badge.setToolTip(f"{self.footer_ai.text()} | Model: {self.config.settings.model}")
         self.footer_model.setText(f"Model: {self.config.settings.model}")
 
         mic_dev = get_default_input_device()
@@ -722,17 +615,16 @@ class RocketMainWindow(QMainWindow):
     def _load_conversation_id(self, cid: int) -> None:
         self.conversation.switch_conversation(cid)
         self.home_view.load_messages(self.conversation.get_display_messages())
-        self._switch_page(0)
+        self.close_overlay()
 
     def _start_new_chat(self) -> None:
         self.conversation.start_new_conversation("New Session")
         self.home_view.load_messages([])
         greeting = self.personality.get_startup_greeting(self.config.has_api_credentials())
         self.home_view.append_message("assistant", greeting)
-        self._switch_page(0)
+        self.close_overlay()
 
     def _sync_voice_gate(self, suppress_cooldown: bool = False) -> None:
-        """Keep STT active in barge-in mode during AI/TTS so new speech or stop commands interrupt immediately."""
         worker_busy = bool(self._worker and self._worker.isRunning() and not self._worker.cancelled)
         speaking = bool(self.tts.is_speaking)
         self.stt.set_barge_in(
@@ -749,7 +641,6 @@ class RocketMainWindow(QMainWindow):
 
     @Slot()
     def _interrupt_rocket(self, reason: str = "", suppress_cooldown: bool = False) -> None:
-        """Immediately halt TTS speech and cancel any active AI turn on voice/button/Esc stop."""
         was_active = False
         if self._worker is not None and not self._worker.cancelled:
             self._worker.cancel()
@@ -757,6 +648,7 @@ class RocketMainWindow(QMainWindow):
                 self._detached_workers.append(self._worker)
             self._worker = None
             was_active = True
+        self.tools.web.cancel_pending()
         if self.tts.is_speaking or self.tts.current_spoken_text:
             was_active = True
         scroll_res = self.tools.browser.stop_scrolling()
@@ -794,7 +686,8 @@ class RocketMainWindow(QMainWindow):
             self._detached_workers.append(self._worker)
             self._worker = None
 
-        self._switch_page(0)
+        self.close_overlay()
+        self.tools.web.reset_cancel()
         self.tts.stop()
         self.home_view.append_message("user", cleaned)
         self.home_view.set_busy(True)
@@ -816,10 +709,12 @@ class RocketMainWindow(QMainWindow):
         self._roast_mode = not self._roast_mode
         self.personality.set_roast_mode(self._roast_mode)
         self.roast_btn.setProperty("active", "true" if self._roast_mode else "false")
-        self.roast_btn.update()
+        self._style_roast_micro_btn(self._roast_mode)
+        self.home_view.commands_panel.set_weapons_armed(self._roast_mode)
+        self.weapons_view.refresh_status(self._roast_mode)
 
         if self._roast_mode:
-            # Automatically engage continuous listening so user can talk while Rocket roasts them
+            self.close_overlay()
             if not self.stt.is_listening and self.stt.is_model_available():
                 self._toggle_mic_listening()
             self._send_user_message(
@@ -833,11 +728,6 @@ class RocketMainWindow(QMainWindow):
                 "Roast mode disengaged. You survived—barely. Back to regular spicy genius mode.",
             )
 
-    def _trigger_game_mode(self) -> None:
-        self._send_user_message(
-            "Check CPU and RAM usage and tell me which heavy background apps are hogging memory for Game Mode."
-        )
-
     def _trigger_screen_look(self) -> None:
         if self._worker and self._worker.isRunning() and not self._worker.cancelled:
             return
@@ -848,7 +738,7 @@ class RocketMainWindow(QMainWindow):
         )
         if ans != QMessageBox.Yes:
             return
-        self._switch_page(0)
+        self.close_overlay()
         self.home_view.append_message("user", "Look at my screen and tell me what you see.")
         self.home_view.set_busy(True)
         self.home_view.set_status("Executing", "Capturing & analyzing screen...")
@@ -882,12 +772,13 @@ class RocketMainWindow(QMainWindow):
             self.home_view.set_status("Error", resp.error[:80])
         else:
             self._sync_voice_gate()
-            if self.stt.is_listening:
+            if resp.used_tools:
+                self.home_view.set_status("Success", f"Completed ({', '.join(resp.used_tools[:2])})")
+            elif self.stt.is_listening:
                 self.home_view.set_status("Listening", "Continuous voice active...")
             else:
                 self.home_view.set_status("Idle")
 
-        # Handle voice-triggered Rocket Vision start/stop/pause/resume
         v_act = getattr(resp, "vision_action", "")
         if v_act == "start":
             QTimer.singleShot(80, self._start_vision_with_permission)
@@ -963,19 +854,19 @@ class RocketMainWindow(QMainWindow):
         if state == VISION_ACTIVE:
             self.header_vision_pill.setText("● LIVE VISION  ✕")
             self.header_vision_pill.setStyleSheet(
-                "QPushButton { background-color: rgba(255, 28, 52, 0.24); color: #FF8A9A; "
-                "border: 1.5px solid #FF2A4B; border-radius: 13px; padding: 2px 12px; "
+                "QPushButton { background-color: rgba(0, 217, 255, 0.18); color: #00F5FF; "
+                "border: 1.5px solid #00D9FF; border-radius: 13px; padding: 0 12px; "
                 "font-size: 10.5px; font-weight: 800; letter-spacing: 0.8px; }"
-                "QPushButton:hover { background-color: #FF243C; color: #FFFFFF; }"
+                "QPushButton:hover { background-color: #FF304F; border-color: #FF304F; color: #FFFFFF; }"
             )
             self.header_vision_pill.setVisible(True)
         elif state == VISION_PAUSED:
             self.header_vision_pill.setText("❚❚ VISION PAUSED  ✕")
             self.header_vision_pill.setStyleSheet(
-                "QPushButton { background-color: rgba(255, 176, 32, 0.16); color: #FFD07A; "
-                "border: 1.5px solid #FFB020; border-radius: 13px; padding: 2px 12px; "
+                "QPushButton { background-color: rgba(255, 184, 48, 0.16); color: #FFD07A; "
+                "border: 1.5px solid #FFB830; border-radius: 13px; padding: 0 12px; "
                 "font-size: 10.5px; font-weight: 800; letter-spacing: 0.8px; }"
-                "QPushButton:hover { background-color: #FF243C; color: #FFFFFF; }"
+                "QPushButton:hover { background-color: #FF304F; color: #FFFFFF; }"
             )
             self.header_vision_pill.setVisible(True)
         elif state == "ACTIVATING":
@@ -1015,7 +906,7 @@ class RocketMainWindow(QMainWindow):
         self.voice_bridge.interrupt_requested.connect(self._on_voice_interrupt)
         self.voice_bridge.barge_in_speech.connect(self._on_barge_in_speech)
         self.voice_bridge.stt_unclear.connect(self._on_stt_unclear)
-        self.voice_bridge.audio_level.connect(self.home_view.orb.set_audio_level)
+        self.voice_bridge.audio_level.connect(self.home_view.set_audio_level)
         self.voice_bridge.stt_error.connect(self._on_stt_error)
         self.voice_bridge.stt_stopped.connect(self._on_stt_stopped)
         self.voice_bridge.wake_detected.connect(self._on_wake_word_triggered)
@@ -1026,6 +917,8 @@ class RocketMainWindow(QMainWindow):
         cleaned = (text or "").strip()
         self.home_view.transcript_preview.setText(f'Hearing: "{cleaned}"' if cleaned else "")
         self.home_view.transcript_preview.setVisible(bool(cleaned))
+        if cleaned:
+            self.home_view.listening_panel.set_mode("LISTENING", cleaned)
 
     @Slot(str)
     def _on_voice_interrupt(self, command: str) -> None:
@@ -1033,7 +926,6 @@ class RocketMainWindow(QMainWindow):
 
     @Slot(str)
     def _on_barge_in_speech(self, partial_text: str) -> None:
-        """Stop previous command/TTS mid-sentence as soon as user starts speaking a new command."""
         self._interrupt_rocket(f"barge_speech:{partial_text}", suppress_cooldown=True)
         cleaned = (partial_text or "").strip()
         if cleaned:
@@ -1042,7 +934,6 @@ class RocketMainWindow(QMainWindow):
 
     @Slot(str)
     def _on_stt_unclear(self, raw_guess: str) -> None:
-        """Ask user to repeat when confidence is low instead of running a guessed command."""
         msg = "Didn't quite catch that clearly—mind repeating it, boss?"
         self.home_view.set_status("Listening", "Say that again cleanly...")
         self.home_view.append_message("assistant", msg)
@@ -1078,7 +969,7 @@ class RocketMainWindow(QMainWindow):
                 "Open Settings > Voice & Speech to download it now?",
             )
             if ans == QMessageBox.Yes:
-                self._switch_page(5)
+                self.open_command_overlay("settings")
                 self.settings_view.tabs.setCurrentIndex(1)
             return
 
