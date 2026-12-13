@@ -99,27 +99,28 @@ class HolographicDesktopStage(QWidget):
             hollow = (i % 3 != 0)
             self._bubbles.append((math.cos(ang) * dist, math.sin(ang) * dist, r, rng.uniform(0.0, 6.28), hollow))
 
-        # 18 sweeping tapered cyan energy arc trails matching reference Stark hologram animation
+        # Saturn-style nested concentric orbital ring bands (rendered in 3D back-behind + front-over Rocket passes)
         arc_rng = random.Random(31415)
-        self._energy_arcs: list[tuple[float, float, float, float, float, float, float, int]] = []
-        # (rx_fac, ry_fac, tilt_deg, start_deg, span_deg, spin_dps, stroke_w, alpha_base)
-        for i in range(18):
-            if i < 6:
-                # Circular sweeping plasma arcs around perimeter
-                rx_f = arc_rng.uniform(0.76, 1.03)
-                ry_f = rx_f
-                tilt = 0.0
-            else:
-                # 3D tilted gyroscopic energy orbital trails wrapping around Rocket
-                rx_f = arc_rng.uniform(0.84, 1.06)
-                ry_f = rx_f * arc_rng.uniform(0.32, 0.72)
-                tilt = arc_rng.choice((-68.0, -45.0, -24.0, 22.0, 46.0, 68.0)) + arc_rng.uniform(-7.0, 7.0)
-            sd = arc_rng.uniform(0.0, 360.0)
-            span = arc_rng.uniform(55.0, 145.0)
-            spin = arc_rng.choice((-1.0, 1.0)) * arc_rng.uniform(22.0, 62.0)
-            sw = arc_rng.uniform(1.6, 3.4)
-            ab = arc_rng.randint(155, 240)
-            self._energy_arcs.append((rx_f, ry_f, tilt, sd, span, spin, sw, ab))
+        # (tilt_deg, rx_fac, aspect_ry, spin_dps, is_full_rim, seg_n, seg_span, stroke_w, alpha_base)
+        self._saturn_rings: list[tuple[float, float, float, float, bool, int, int, float, int]] = [
+            # Primary Saturn ring disk (tilted -16 deg, inner -> gap -> outer rims)
+            (-16.0, 0.78, 0.25, 18.0, True, 1, 360, 1.3, 130),
+            (-16.0, 0.84, 0.25, -24.0, False, 3, 68, 2.2, 220),
+            (-16.0, 0.91, 0.25, 30.0, True, 1, 360, 1.8, 175),
+            (-16.0, 0.96, 0.25, -36.0, False, 4, 48, 2.4, 235),
+            # Cassini-like spacing -> outer Saturn rim cluster
+            (-16.0, 1.04, 0.25, 22.0, True, 1, 360, 1.5, 165),
+            (-16.0, 1.10, 0.25, -28.0, False, 3, 62, 2.5, 225),
+            (-16.0, 1.16, 0.25, 16.0, True, 1, 360, 1.2, 125),
+            # Secondary diagonal Saturn ring band (tilted +16 deg)
+            (16.0, 0.86, 0.23, -32.0, False, 3, 64, 2.1, 205),
+            (16.0, 0.94, 0.23, 26.0, True, 1, 360, 1.4, 145),
+            (16.0, 1.02, 0.23, -20.0, False, 2, 95, 2.0, 195),
+        ]
+        # Subtle outer circular halo sparks
+        self._energy_arcs: list[tuple[float, float, float]] = [
+            (0.98, 40.0 + i * 90.0, 16.0 if i % 2 == 0 else -18.0) for i in range(4)
+        ]
 
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._tick)
@@ -270,6 +271,65 @@ class HolographicDesktopStage(QWidget):
         self._ring_cache = pix
         self._ring_cache_key = (width, height, dpr, self._quality)
 
+    @staticmethod
+    def _clip_arc_to_half(start_deg: float, span_deg: float, half_min: float, half_max: float) -> list[tuple[float, float]]:
+        """Return (start, span) segments of [start_deg, start_deg+span_deg] falling inside [half_min, half_max] (mod 360)."""
+        out: list[tuple[float, float]] = []
+        s0 = start_deg % 360.0
+        s1 = s0 + span_deg
+        for base in (0.0, 360.0):
+            a = max(s0, half_min + base)
+            b = min(s1, half_max + base)
+            if b > a + 0.5:
+                out.append((a % 360.0, b - a))
+        return out
+
+    def _paint_saturn_pass(
+        self,
+        p: QPainter,
+        cx: float,
+        ring_cy: float,
+        ring_r: float,
+        max_r: float,
+        le: float,
+        t_anim: float,
+        pass_half: str,
+    ) -> None:
+        """Draw either the 'back' (0..180 deg behind Rocket) or 'front' (180..360 deg in front) Saturn ring rims."""
+        half_min, half_max = (0.0, 180.0) if pass_half == "back" else (180.0, 360.0)
+        # Back half sits slightly softer in depth; front half glows brightest across Rocket's torso
+        depth_mult = 0.62 if pass_half == "back" else 1.0
+        ring_limit = 5 if self._quality == "low" else (8 if self._quality == "balanced" else len(self._saturn_rings))
+
+        for tilt_deg, rx_f, aspect_ry, spin, is_full, seg_n, seg_span, sw, ab in self._saturn_rings[:ring_limit]:
+            rx = min(ring_r * rx_f, max_r)
+            ry = rx * aspect_ry
+            rect_r = QRectF(-rx, -ry, rx * 2.0, ry * 2.0)
+            a_val = min(250, int(ab * depth_mult * (0.65 + 0.35 * le)))
+
+            p.save()
+            p.translate(cx, ring_cy)
+            p.rotate(tilt_deg)
+            p.setBrush(Qt.NoBrush)
+
+            if is_full:
+                # Soft glowing cyan Saturn rim band + bright crisp core rim
+                p.setPen(QPen(QColor(0, 217, 255, int(a_val * 0.30)), sw * 3.8, Qt.SolidLine, Qt.RoundCap))
+                p.drawArc(rect_r, int(half_min * 16), 180 * 16)
+                p.setPen(QPen(QColor(115, 246, 255, a_val), sw, Qt.SolidLine, Qt.RoundCap))
+                p.drawArc(rect_r, int(half_min * 16), 180 * 16)
+            else:
+                rot_base = (t_anim * spin) % 360.0
+                step_d = 360.0 / float(seg_n)
+                for k in range(seg_n):
+                    seg_start = (rot_base + k * step_d) % 360.0
+                    for cs, csp in self._clip_arc_to_half(seg_start, float(seg_span), half_min, half_max):
+                        p.setPen(QPen(QColor(0, 224, 255, int(a_val * 0.28)), sw * 3.4, Qt.SolidLine, Qt.RoundCap))
+                        p.drawArc(rect_r, int(cs * 16), int(csp * 16))
+                        p.setPen(QPen(QColor(185, 252, 255, a_val), sw, Qt.SolidLine, Qt.RoundCap))
+                        p.drawArc(rect_r, int(cs * 16), int(csp * 16))
+            p.restore()
+
     def paintEvent(self, _event) -> None:  # noqa: N802
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing, True)
@@ -279,6 +339,7 @@ class HolographicDesktopStage(QWidget):
         dpr = max(1.0, float(self.devicePixelRatioF()))
         cx, cy = w * 0.50, h * 0.50
         ring_r = min(w, h) * 0.40
+        max_r = min(w, h) * 0.46
 
         key = (self.width(), self.height(), dpr, self._quality)
         if self._ring_cache is None or self._ring_cache_key != key:
@@ -293,6 +354,8 @@ class HolographicDesktopStage(QWidget):
             2.1 if self._state in ("Thinking", "Executing") else
             (1.6 if self._state == "Speaking" else (1.35 if self._state == "Listening" else 1.0))
         )
+        t_anim = self._phase * speed_mult
+        saturn_cy = cy + ring_r * 0.08
 
         # Gentle single-color cyan ambient pulse behind Rocket
         pulse_g = QRadialGradient(QPointF(cx, cy), ring_r * 0.88)
@@ -302,7 +365,10 @@ class HolographicDesktopStage(QWidget):
         p.setBrush(pulse_g)
         p.drawEllipse(QPointF(cx, cy), ring_r * 0.88, ring_r * 0.88)
 
-        # 1. Centered Floating Full-Body Cyan Hologram Rocket (subtle levitation float)
+        # 1. BACK HALF of Saturn Rings (passing behind Rocket's back)
+        self._paint_saturn_pass(p, cx, saturn_cy, ring_r, max_r, le, t_anim, "back")
+
+        # 2. Centered Floating Full-Body Cyan Hologram Rocket (subtle levitation float)
         if not self._avatar_pixmap.isNull():
             float_dy = math.sin(self._phase * 0.75) * 2.8
             target_h = max(210.0, ring_r * 1.66)
@@ -317,64 +383,8 @@ class HolographicDesktopStage(QWidget):
             self._sprite_rect = QRectF(sx0, sy0, target_w, target_h)
             p.drawPixmap(self._sprite_rect, scaled, QRectF(scaled.rect()))
 
-        # 2. Sweeping Tapered Cyan Plasma Arcs & Gyroscopic Energy Trails (like Stark hologram recording)
-        arc_limit = 9 if self._quality == "low" else (14 if self._quality == "balanced" else len(self._energy_arcs))
-        t_anim = self._phase * speed_mult
-        precess_wave = math.sin(self._phase * 0.48) * 6.0
-
-        # Subtle inner/outer circular cyan anchor rings
-        p.setBrush(Qt.NoBrush)
-        p.setPen(QPen(QColor(0, 224, 255, int(68 * le + 24)), 1.2))
-        p.drawEllipse(QPointF(cx, cy), ring_r * 0.96, ring_r * 0.96)
-        p.setPen(QPen(QColor(0, 224, 255, int(52 * le + 18)), 1.0))
-        p.drawEllipse(QPointF(cx, cy), ring_r * 0.84, ring_r * 0.84)
-
-        for idx, (rx_f, ry_f, tilt, sd, span, spin, sw, ab) in enumerate(self._energy_arcs[:arc_limit]):
-            rx = min(ring_r * rx_f, min(w, h) * 0.45)
-            ry = min(ring_r * ry_f, min(w, h) * 0.45)
-            cur_deg = (sd + t_anim * (spin * 0.95)) % 360.0
-            a_head = min(255, int(ab * (0.68 + 0.32 * le)))
-
-            p.save()
-            p.translate(cx, cy)
-            if tilt != 0.0:
-                p.rotate(tilt + precess_wave * (1.0 if idx % 2 == 0 else -1.0))
-
-            # Conical gradient aligned with arc head -> smooth luminous cyan-white tail taper
-            head_deg = (cur_deg + span) if spin >= 0 else cur_deg
-            cg = QConicalGradient(QPointF(0, 0), head_deg)
-            if spin >= 0:
-                t_norm = min(0.95, span / 360.0)
-                cg.setColorAt(0.00, QColor(235, 254, 255, a_head))
-                cg.setColorAt(t_norm * 0.35, QColor(0, 232, 255, int(a_head * 0.82)))
-                cg.setColorAt(t_norm, QColor(0, 195, 255, 0))
-                cg.setColorAt(min(0.99, t_norm + 0.01), QColor(0, 195, 255, 0))
-            else:
-                t_norm = min(0.95, span / 360.0)
-                cg.setColorAt(0.00, QColor(235, 254, 255, a_head))
-                cg.setColorAt(max(0.02, 1.0 - t_norm * 0.35), QColor(0, 232, 255, int(a_head * 0.82)))
-                cg.setColorAt(max(0.01, 1.0 - t_norm), QColor(0, 195, 255, 0))
-
-            rect_arc = QRectF(-rx, -ry, rx * 2.0, ry * 2.0)
-            p.setBrush(Qt.NoBrush)
-            # Outer soft cyan plasma bloom + sharp incandescent head-to-tail ribbon
-            p.setPen(QPen(QColor(0, 220, 255, int(a_head * 0.24)), sw * 3.2, Qt.SolidLine, Qt.RoundCap))
-            p.drawArc(rect_arc, int(cur_deg * 16), int(span * 16))
-            p.setPen(QPen(cg, sw, Qt.SolidLine, Qt.RoundCap))
-            p.drawArc(rect_arc, int(cur_deg * 16), int(span * 16))
-
-            # Bright glowing spark dot at leading tip of major arcs
-            if idx % 2 == 0:
-                hr = math.radians(-head_deg)
-                hx, hy = math.cos(hr) * rx, math.sin(hr) * ry
-                sg = QRadialGradient(QPointF(hx, hy), sw * 3.8)
-                sg.setColorAt(0.0, QColor(245, 255, 255, a_head))
-                sg.setColorAt(0.4, QColor(0, 230, 255, int(a_head * 0.55)))
-                sg.setColorAt(1.0, QColor(0, 217, 255, 0))
-                p.setPen(Qt.NoPen)
-                p.setBrush(sg)
-                p.drawEllipse(QPointF(hx, hy), sw * 3.8, sw * 3.8)
-            p.restore()
+        # 3. FRONT HALF of Saturn Rings (sweeping across in front of Rocket's waist/chest)
+        self._paint_saturn_pass(p, cx, saturn_cy, ring_r, max_r, le, t_anim, "front")
 
         # State-reactive cyan pulses
         if self._state == "Listening":
