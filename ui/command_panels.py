@@ -98,12 +98,12 @@ class GlobalTacticalMapWidget(TacticalHudPanel):
     """Left Panel A: Crisp HiDPI spherical holographic world access globe + real local IO rate."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__("GLOBAL TACTICAL ACCESS", angle_side="left", parent=parent)
+        super().__init__("GLOBAL TACTICAL ACCESS", angle_side="left", tilt_role="top", parent=parent)
         self._phase = 0.0
         self._quality = "balanced"
 
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(16, 14, 16, 12)
+        lay.setContentsMargins(18, 22, 18, 16)
         lay.setSpacing(4)
         lay.addWidget(_panel_header_label("GLOBAL TACTICAL\nACCESS"))
         lay.addStretch(1)
@@ -373,11 +373,11 @@ class CommandsMenuPanel(TacticalHudPanel):
     ]
 
     def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__("COMMANDS", angle_side="left", red_trim=True, parent=parent)
+        super().__init__("COMMANDS", angle_side="left", red_trim=True, tilt_role="bot", parent=parent)
         self.buttons: dict[str, TacticalCommandButton] = {}
 
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(16, 14, 16, 14)
+        lay.setContentsMargins(16, 16, 16, 22)
         lay.setSpacing(6)
         lay.addWidget(_panel_header_label("COMMANDS"))
 
@@ -401,7 +401,7 @@ class AIProcessingStatusWidget(TacticalHudPanel):
     STATES = ("ANALYZING", "PROCESSING", "LEARNING", "ADAPTING", "READY")
 
     def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__("AI PROCESSING STATUS", angle_side="right", parent=parent)
+        super().__init__("AI PROCESSING STATUS", angle_side="right", tilt_role="top", parent=parent)
         self._active_state = "READY"
         self._angle = 0.0
         self._quality = "balanced"
@@ -409,7 +409,7 @@ class AIProcessingStatusWidget(TacticalHudPanel):
         self._dot_widgets: dict[str, _RadioTargetDot] = {}
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(16, 14, 16, 12)
+        root.setContentsMargins(18, 22, 18, 16)
         root.setSpacing(8)
         root.addWidget(_panel_header_label("AI PROCESSING STATUS"))
 
@@ -599,13 +599,13 @@ class TodayTelemetryPanel(TacticalHudPanel):
     """Right Panel C: Real-time Date, Clock, Weather (when configured), and Location (with permission)."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__("TODAY", angle_side="right", parent=parent)
+        super().__init__("TODAY", angle_side="right", tilt_role="bot", parent=parent)
         self._location_permission = False
         self._location_label = ""
         self._weather_text = "Offline / Local Mode"
 
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(16, 14, 16, 14)
+        lay.setContentsMargins(18, 16, 18, 22)
         lay.setSpacing(8)
         lay.addWidget(_panel_header_label("TODAY"))
 

@@ -188,85 +188,87 @@ class CommandStageBackdrop(QFrame):
         bg.setColorAt(1.0, QColor("#01050B"))
         p.fillRect(bounds, bg)
 
-        # Soft out-of-focus cinematic vertical architectural glass columns & bokeh orbs (NO sharp blocky bricks!)
+        # Night skyscraper silhouettes + warm amber/cyan bokeh window columns framing Rocket
         if quality != "low":
             p.save()
-            # Smooth vertical dark glass towers fading into depth
+            rng_city = random.Random(2026)
+            # Distant tall obsidian towers flanking the center command window
             towers = [
-                (0.02, 0.08, 0.05, 0.77, False),
-                (0.11, 0.07, 0.14, 0.77, True),
-                (0.19, 0.09, 0.03, 0.77, False),
-                (0.29, 0.06, 0.18, 0.77, True),
-                (0.65, 0.06, 0.18, 0.77, True),
-                (0.72, 0.09, 0.04, 0.77, False),
-                (0.82, 0.07, 0.12, 0.77, True),
-                (0.90, 0.08, 0.05, 0.77, False),
+                (0.00, 0.09, 0.00, 0.79, True),
+                (0.08, 0.08, 0.06, 0.79, False),
+                (0.15, 0.10, 0.01, 0.79, True),
+                (0.24, 0.09, 0.11, 0.79, False),
+                (0.32, 0.06, 0.20, 0.79, True),
+                (0.62, 0.06, 0.20, 0.79, True),
+                (0.67, 0.09, 0.10, 0.79, False),
+                (0.75, 0.10, 0.01, 0.79, True),
+                (0.84, 0.08, 0.06, 0.79, False),
+                (0.91, 0.09, 0.00, 0.79, True),
             ]
             for px, pw, y0, y1, warm in towers:
                 tx, tw, ty, th = w * px, w * pw, h * y0, h * (y1 - y0)
                 tg = QLinearGradient(tx, ty, tx + tw, ty + th)
-                tg.setColorAt(0.0, QColor(4, 15, 34, 0))
-                tg.setColorAt(0.35, QColor(5, 22, 46, 130))
-                tg.setColorAt(1.0, QColor(2, 9, 20, 0))
+                tg.setColorAt(0.0, QColor(2, 8, 18, 200))
+                tg.setColorAt(0.45, QColor(5, 18, 38, 175))
+                tg.setColorAt(1.0, QColor(2, 7, 16, 220))
                 p.setPen(Qt.NoPen)
                 p.setBrush(tg)
                 p.drawRect(QRectF(tx, ty, tw, th))
 
-                # Vertical architectural specular rim light line
-                beam = QLinearGradient(tx + tw * 0.2, ty, tx + tw * 0.2, ty + th)
+                # Subtle vertical architectural light rail
+                beam = QLinearGradient(tx + tw * 0.22, ty, tx + tw * 0.22, ty + th)
                 beam.setColorAt(0.0, QColor(0, 217, 255, 0))
-                beam.setColorAt(0.45, QColor(255, 190, 88, 38) if warm else QColor(0, 217, 255, 42))
+                beam.setColorAt(0.45, QColor(255, 188, 86, 52) if warm else QColor(0, 217, 255, 58))
                 beam.setColorAt(1.0, QColor(0, 0, 0, 0))
-                p.setPen(QPen(beam, 1.2))
-                p.drawLine(QPointF(tx + tw * 0.2, ty), QPointF(tx + tw * 0.2, ty + th))
+                p.setPen(QPen(beam, 1.4))
+                p.drawLine(QPointF(tx + tw * 0.22, ty), QPointF(tx + tw * 0.22, ty + th))
 
-            # Soft photographic out-of-focus lens bokeh orbs (amber & cyan cityscape glow)
+            # Out-of-focus cinematic city window lights & vertical bokeh orbs
             p.setCompositionMode(QPainter.CompositionMode_Plus)
             p.setPen(Qt.NoPen)
-            rng = random.Random(108)
-            bokeh_count = 32 if quality == "balanced" else 48
+            bokeh_count = 42 if quality == "balanced" else 64
             for _ in range(bokeh_count):
-                side_left = rng.random() < 0.5
-                bx = (rng.uniform(0.02, 0.34) if side_left else rng.uniform(0.66, 0.98)) * w
-                by = rng.uniform(0.10, 0.72) * h
-                br = rng.uniform(10.0, 28.0)
+                side_left = rng_city.random() < 0.5
+                bx = (rng_city.uniform(0.01, 0.34) if side_left else rng_city.uniform(0.66, 0.99)) * w
+                by = rng_city.uniform(0.06, 0.74) * h
+                br = rng_city.uniform(9.0, 26.0)
                 col = (
-                    QColor(255, 178, 66, rng.randint(16, 40))
-                    if rng.random() < 0.58
-                    else QColor(0, 217, 255, rng.randint(18, 42))
+                    QColor(255, 182, 70, rng_city.randint(24, 58))
+                    if rng_city.random() < 0.62
+                    else QColor(0, 220, 255, rng_city.randint(22, 52))
                 )
                 bg_orb = QRadialGradient(QPointF(bx, by), br)
                 bg_orb.setColorAt(0.0, col)
                 bg_orb.setColorAt(0.55, QColor(col.red(), col.green(), col.blue(), col.alpha() // 2))
                 bg_orb.setColorAt(1.0, QColor(0, 0, 0, 0))
                 p.setBrush(bg_orb)
-                p.drawEllipse(QPointF(bx, by), br, br)
+                p.drawEllipse(QPointF(bx, by), br * 0.85, br * 1.15)
             p.restore()
 
-        # Central cyan atmospheric dome glow
-        c_glow = QRadialGradient(QPointF(w * 0.50, h * 0.44), w * 0.38)
-        c_glow.setColorAt(0.0, QColor(0, 217, 255, 92))
-        c_glow.setColorAt(0.48, QColor(8, 123, 255, 40))
+        # Central subtle cyan atmospheric aura behind hologram Rocket (clean obsidian sky above)
+        c_glow = QRadialGradient(QPointF(w * 0.50, h * 0.44), w * 0.36)
+        c_glow.setColorAt(0.0, QColor(0, 217, 255, 108))
+        c_glow.setColorAt(0.42, QColor(8, 123, 255, 44))
         c_glow.setColorAt(1.0, QColor(2, 8, 18, 0))
         p.setPen(Qt.NoPen)
         p.setBrush(c_glow)
         p.drawRect(bounds)
 
         # Ceiling architectural perspective cyan rails
-        for x0, x1, alpha in [(0.0, 0.30, 115), (1.0, 0.70, 115), (0.14, 0.36, 48), (0.86, 0.64, 48)]:
-            g = QLinearGradient(w * x0, 0, w * x1, h * 0.15)
+        for x0, x1, alpha in [(0.0, 0.28, 125), (1.0, 0.72, 125), (0.14, 0.36, 52), (0.86, 0.64, 52)]:
+            g = QLinearGradient(w * x0, 0, w * x1, h * 0.14)
             g.setColorAt(0.0, QColor(0, 217, 255, alpha))
             g.setColorAt(1.0, QColor(0, 217, 255, 0))
-            p.setPen(QPen(g, 1.4))
-            p.drawLine(QPointF(w * x0, 0), QPointF(w * x1, h * 0.15))
+            p.setPen(QPen(g, 1.5))
+            p.drawLine(QPointF(w * x0, 0), QPointF(w * x1, h * 0.14))
 
-        # Smooth glossy obsidian command floor
-        floor_y = h * 0.76
+        # Smooth glossy obsidian metallic command deck floor
+        floor_y = h * 0.77
         floor_g = QLinearGradient(0, floor_y, 0, h)
         floor_g.setColorAt(0.0, QColor(2, 10, 24, 0))
-        floor_g.setColorAt(0.24, QColor(2, 11, 24, 218))
-        floor_g.setColorAt(0.70, QColor(4, 16, 36, 245))
-        floor_g.setColorAt(1.0, QColor(1, 4, 10, 255))
+        floor_g.setColorAt(0.22, QColor(2, 10, 22, 232))
+        floor_g.setColorAt(0.68, QColor(4, 15, 32, 248))
+        floor_g.setColorAt(1.0, QColor(1, 3, 8, 255))
         p.setPen(Qt.NoPen)
         p.setBrush(floor_g)
         p.drawRect(QRectF(0, floor_y, w, h - floor_y))
@@ -274,24 +276,26 @@ class CommandStageBackdrop(QFrame):
         cx = w * 0.50
         for deg in range(-72, 76, 12):
             rad = math.radians(deg)
-            x_end = cx + math.sin(rad) * w * 0.72
+            x_end = cx + math.sin(rad) * w * 0.74
             lg = QLinearGradient(cx, floor_y + h * 0.02, x_end, h)
-            lg.setColorAt(0.0, QColor(0, 217, 255, 45))
+            lg.setColorAt(0.0, QColor(0, 217, 255, 48))
             lg.setColorAt(1.0, QColor(0, 217, 255, 0))
             p.setPen(QPen(lg, 0.9))
             p.drawLine(QPointF(cx, floor_y + h * 0.02), QPointF(x_end, h))
 
-        # Additive silky floor reflections: cyan core + subtle warm amber wing pools
+        # Additive silky floor reflections: bright cyan centerpiece glow + warm amber wing floor reflections
         p.save()
         p.setCompositionMode(QPainter.CompositionMode_Plus)
         p.setPen(Qt.NoPen)
         for rx, ry, rxs, rys, col in [
-            (0.50, 0.86, 0.30, 0.09, QColor(0, 217, 255, 105)),
-            (0.50, 0.94, 0.24, 0.06, QColor(8, 123, 255, 95)),
-            (0.16, 0.92, 0.18, 0.07, QColor(255, 168, 55, 68)),
-            (0.84, 0.92, 0.18, 0.07, QColor(255, 168, 55, 68)),
-            (0.32, 0.90, 0.12, 0.05, QColor(0, 217, 255, 58)),
-            (0.68, 0.90, 0.12, 0.05, QColor(0, 217, 255, 58)),
+            (0.50, 0.87, 0.30, 0.09, QColor(0, 225, 255, 130)),
+            (0.50, 0.95, 0.25, 0.06, QColor(8, 135, 255, 110)),
+            (0.16, 0.93, 0.16, 0.08, QColor(255, 172, 58, 118)),
+            (0.84, 0.93, 0.16, 0.08, QColor(255, 172, 58, 118)),
+            (0.16, 0.97, 0.09, 0.05, QColor(255, 215, 130, 75)),
+            (0.84, 0.97, 0.09, 0.05, QColor(255, 215, 130, 75)),
+            (0.32, 0.90, 0.11, 0.045, QColor(0, 217, 255, 72)),
+            (0.68, 0.90, 0.11, 0.045, QColor(0, 217, 255, 72)),
         ]:
             rg = QRadialGradient(QPointF(w * rx, h * ry), w * rxs)
             rg.setColorAt(0.0, col)
@@ -317,14 +321,21 @@ class TacticalHudPanel(QFrame):
         title: str = "",
         angle_side: str = "left",
         red_trim: bool = False,
+        tilt_role: str = "mid",
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self._title = title
         self._angle_side = angle_side
         self._red_trim = red_trim
+        self._tilt_role = tilt_role
         self._alert_state = "normal"
         self.setAttribute(Qt.WA_TranslucentBackground)
+
+    def set_tilt_role(self, role: str) -> None:
+        if role != self._tilt_role:
+            self._tilt_role = role
+            self.update()
 
     def set_title(self, title: str) -> None:
         if title != self._title:
@@ -344,24 +355,31 @@ class TacticalHudPanel(QFrame):
             return
 
         chamfer = 14.0
-        tilt = 12.0
+        # 3D perspective cockpit vanishing-point tilt matching the reference layout
+        if self._tilt_role == "top":
+            t_in, b_in = 18.0, 10.0
+        elif self._tilt_role == "bot":
+            t_in, b_in = 5.0, 16.0
+        else:
+            t_in, b_in = 8.0, 8.0
+
         if self._angle_side == "left":
             poly = QPolygonF([
                 QPointF(chamfer, 3.0),
-                QPointF(w - 3.0, 3.0 + tilt),
-                QPointF(w - 3.0, h - chamfer),
-                QPointF(w - chamfer, h - 3.0),
-                QPointF(3.0, h - 3.0 - tilt * 0.28),
+                QPointF(w - 3.0, 3.0 + t_in),
+                QPointF(w - 3.0, h - chamfer - b_in * 0.4),
+                QPointF(w - chamfer, h - 3.0 - b_in),
+                QPointF(3.0, h - 3.0),
                 QPointF(3.0, chamfer),
             ])
         elif self._angle_side == "right":
             poly = QPolygonF([
-                QPointF(3.0, 3.0 + tilt),
+                QPointF(3.0, 3.0 + t_in),
                 QPointF(w - chamfer, 3.0),
                 QPointF(w - 3.0, chamfer),
-                QPointF(w - 3.0, h - 3.0 - tilt * 0.28),
-                QPointF(chamfer, h - 3.0),
-                QPointF(3.0, h - chamfer),
+                QPointF(w - 3.0, h - 3.0),
+                QPointF(chamfer, h - 3.0 - b_in),
+                QPointF(3.0, h - chamfer - b_in * 0.4),
             ])
         else:
             poly = QPolygonF([
@@ -376,9 +394,9 @@ class TacticalHudPanel(QFrame):
             ])
 
         bg = QLinearGradient(0, 0, w, h)
-        bg.setColorAt(0.0, QColor(4, 17, 38, 214))
-        bg.setColorAt(0.55, QColor(3, 11, 26, 204))
-        bg.setColorAt(1.0, QColor(2, 8, 20, 222))
+        bg.setColorAt(0.0, QColor(4, 19, 44, 208))
+        bg.setColorAt(0.55, QColor(3, 12, 30, 196))
+        bg.setColorAt(1.0, QColor(2, 8, 22, 218))
         p.setPen(Qt.NoPen)
         p.setBrush(bg)
         p.drawPolygon(poly)
@@ -386,44 +404,55 @@ class TacticalHudPanel(QFrame):
         if self._alert_state == "error":
             rim_primary, rim_secondary = QColor("#FF304F"), QColor("#FF6078")
         elif self._alert_state == "active":
-            rim_primary, rim_secondary = QColor("#2CF4FF"), QColor("#087BFF")
+            rim_primary, rim_secondary = QColor("#45F6FF"), QColor("#087BFF")
         else:
             rim_primary, rim_secondary = QColor("#00D9FF"), QColor("#087BFF")
 
         p.save()
         p.setCompositionMode(QPainter.CompositionMode_Plus)
         p.setBrush(Qt.NoBrush)
-        p.setPen(QPen(QColor(rim_primary.red(), rim_primary.green(), rim_primary.blue(), 46), 4.8))
+        p.setPen(QPen(QColor(rim_primary.red(), rim_primary.green(), rim_primary.blue(), 62), 5.6))
         p.drawPolygon(poly)
-        p.setPen(QPen(QColor(rim_secondary.red(), rim_secondary.green(), rim_secondary.blue(), 115), 1.6))
+        p.setPen(QPen(QColor(rim_secondary.red(), rim_secondary.green(), rim_secondary.blue(), 135), 1.8))
         p.drawPolygon(poly)
 
-        bracket_c = QColor("#FF304F") if self._red_trim and self._alert_state == "active" else QColor("#8AF7FF")
-        p.setPen(QPen(bracket_c, 2.2, Qt.SolidLine, Qt.RoundCap))
+        # Signature glowing cyan corner accent bevel bars from the reference panels
+        bracket_c = QColor("#FF304F") if self._red_trim and self._alert_state == "active" else QColor("#B4FAFF")
+        p.setPen(QPen(QColor(0, 232, 255, 130), 6.0, Qt.SolidLine, Qt.RoundCap))
         if self._angle_side == "left":
-            p.drawPolyline(QPolygonF([
-                QPointF(3.0, chamfer + 22.0),
+            top_bar = QPolygonF([
+                QPointF(3.0, chamfer + 24.0),
                 QPointF(3.0, chamfer),
                 QPointF(chamfer, 3.0),
-                QPointF(w * 0.42, 3.0 + tilt * 0.40),
-            ]))
-            p.drawPolyline(QPolygonF([
-                QPointF(w - chamfer - 20.0, h - 3.0),
-                QPointF(w - chamfer, h - 3.0),
-                QPointF(w - 3.0, h - chamfer),
-            ]))
+                QPointF(w * 0.48, 3.0 + t_in * 0.46),
+            ])
+            bot_bar = QPolygonF([
+                QPointF(w * 0.46, h - 3.0 - b_in * 0.54),
+                QPointF(w - chamfer, h - 3.0 - b_in),
+                QPointF(w - 3.0, h - chamfer - b_in * 0.4),
+            ])
+            p.drawPolyline(top_bar)
+            p.drawPolyline(bot_bar)
+            p.setPen(QPen(bracket_c, 2.5, Qt.SolidLine, Qt.RoundCap))
+            p.drawPolyline(top_bar)
+            p.drawPolyline(bot_bar)
         elif self._angle_side == "right":
-            p.drawPolyline(QPolygonF([
-                QPointF(w * 0.58, 3.0 + tilt * 0.40),
+            top_bar = QPolygonF([
+                QPointF(w * 0.52, 3.0 + t_in * 0.46),
                 QPointF(w - chamfer, 3.0),
                 QPointF(w - 3.0, chamfer),
-                QPointF(w - 3.0, chamfer + 22.0),
-            ]))
-            p.drawPolyline(QPolygonF([
-                QPointF(3.0, h - chamfer - 18.0),
-                QPointF(3.0, h - chamfer),
-                QPointF(chamfer + 18.0, h - 3.0),
-            ]))
+                QPointF(w - 3.0, chamfer + 24.0),
+            ])
+            bot_bar = QPolygonF([
+                QPointF(3.0, h - chamfer - b_in * 0.4),
+                QPointF(chamfer, h - 3.0 - b_in),
+                QPointF(w * 0.54, h - 3.0 - b_in * 0.54),
+            ])
+            p.drawPolyline(top_bar)
+            p.drawPolyline(bot_bar)
+            p.setPen(QPen(bracket_c, 2.5, Qt.SolidLine, Qt.RoundCap))
+            p.drawPolyline(top_bar)
+            p.drawPolyline(bot_bar)
         p.restore()
 
         p.setBrush(Qt.NoBrush)

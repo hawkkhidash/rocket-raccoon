@@ -229,22 +229,27 @@ class _CommandBarPill(QFrame):
         ])
 
         bg = QLinearGradient(0, 0, w, 0)
-        bg.setColorAt(0.0, QColor(4, 16, 36, 228))
-        bg.setColorAt(0.5, QColor(3, 12, 28, 236))
-        bg.setColorAt(1.0, QColor(4, 16, 36, 228))
+        bg.setColorAt(0.0, QColor(4, 18, 42, 232))
+        bg.setColorAt(0.5, QColor(3, 14, 34, 242))
+        bg.setColorAt(1.0, QColor(4, 18, 42, 232))
         p.setPen(Qt.NoPen)
         p.setBrush(bg)
         p.drawPolygon(poly)
 
         rim_c = QColor("#FF304F") if self._state == "Error" else (
-            QColor("#00F5FF") if self._state in ("Listening", "Thinking", "Executing", "Speaking") else QColor("#00D9FF")
+            QColor("#5EEFFF") if self._state in ("Listening", "Thinking", "Executing", "Speaking") else QColor("#00D9FF")
         )
         p.setBrush(Qt.NoBrush)
         if self._quality != "low":
-            p.setPen(QPen(QColor(rim_c.red(), rim_c.green(), rim_c.blue(), 65), 6.0))
+            p.save()
+            p.setCompositionMode(QPainter.CompositionMode_Plus)
+            p.setPen(QPen(QColor(rim_c.red(), rim_c.green(), rim_c.blue(), 95), 7.5))
             p.drawPolygon(poly)
-        p.setPen(QPen(rim_c, 1.9))
+            p.restore()
+        p.setPen(QPen(rim_c, 2.2))
         p.drawPolygon(poly)
+        p.setPen(QPen(QColor(210, 252, 255, 195), 0.9))
+        p.drawPolyline(QPolygonF([QPointF(cham + 8.0, 3.0), QPointF(w - cham - 8.0, 3.0)]))
 
 
 class HomeChatWidget(QWidget):
@@ -311,8 +316,8 @@ class HomeChatWidget(QWidget):
         left_col = QVBoxLayout()
         left_col.setSpacing(10)
         self.left_container = QWidget()
-        self.left_container.setMinimumWidth(218)
-        self.left_container.setMaximumWidth(285)
+        self.left_container.setMinimumWidth(235)
+        self.left_container.setMaximumWidth(355)
         self.left_container.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Expanding)
         lc_lay = QVBoxLayout(self.left_container)
         lc_lay.setContentsMargins(0, 0, 0, 0)
@@ -322,7 +327,7 @@ class HomeChatWidget(QWidget):
         self.map_panel.setMinimumHeight(145)
         self.listening_panel = ListeningWaveformWidget()
         self.listening_panel.setMinimumHeight(92)
-        self.listening_panel.setMaximumHeight(118)
+        self.listening_panel.setMaximumHeight(124)
         self.commands_panel = CommandsMenuPanel()
         self.commands_panel.command_triggered.connect(self.command_shortcut_requested.emit)
 
@@ -330,11 +335,11 @@ class HomeChatWidget(QWidget):
         lc_lay.addWidget(self.listening_panel, 2)
         lc_lay.addWidget(self.commands_panel, 5)
         left_col.addWidget(self.left_container)
-        stage.addLayout(left_col, 0)
+        stage.addLayout(left_col, 24)
 
         # CENTRE COLUMN: Hologram Rocket Raccoon Stage + Toast + Bottom Command Bar
         center_col = QVBoxLayout()
-        center_col.setSpacing(6)
+        center_col.setSpacing(2)
 
         self.center_stack = QStackedWidget()
         self.center_stack.setStyleSheet("background: transparent;")
@@ -464,7 +469,9 @@ class HomeChatWidget(QWidget):
 
         # Bottom Futuristic Command Bar (order: Mic -> Input -> Vision -> Stop -> Send)
         self.input_pill = _CommandBarPill()
-        self.input_pill.setFixedHeight(58)
+        self.input_pill.setFixedHeight(60)
+        self.input_pill.setMinimumWidth(460)
+        self.input_pill.setMaximumWidth(740)
         p_lay = QHBoxLayout(self.input_pill)
         p_lay.setContentsMargins(14, 6, 16, 6)
         p_lay.setSpacing(10)
@@ -509,16 +516,22 @@ class HomeChatWidget(QWidget):
         p_lay.addWidget(self.vision_btn)
         p_lay.addWidget(self.stop_btn)
         p_lay.addWidget(self.send_btn)
-        center_col.addWidget(self.input_pill)
+        self.input_pill.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        pill_row = QHBoxLayout()
+        pill_row.setContentsMargins(0, 0, 0, 0)
+        pill_row.addStretch(1)
+        pill_row.addWidget(self.input_pill, 16)
+        pill_row.addStretch(1)
+        center_col.addLayout(pill_row)
 
-        stage.addLayout(center_col, 1)
+        stage.addLayout(center_col, 52)
 
         # RIGHT COLUMN: Panel A (AI Processing Status) + Panel B (System Status) + Panel C (Today)
         right_col = QVBoxLayout()
         right_col.setSpacing(10)
         self.right_container = QWidget()
-        self.right_container.setMinimumWidth(218)
-        self.right_container.setMaximumWidth(285)
+        self.right_container.setMinimumWidth(235)
+        self.right_container.setMaximumWidth(355)
         self.right_container.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Expanding)
         rc_lay = QVBoxLayout(self.right_container)
         rc_lay.setContentsMargins(0, 0, 0, 0)
@@ -541,7 +554,7 @@ class HomeChatWidget(QWidget):
         rc_lay.addWidget(self.system_status_panel, 4)
         rc_lay.addWidget(self.today_panel, 3)
         right_col.addWidget(self.right_container)
-        stage.addLayout(right_col, 0)
+        stage.addLayout(right_col, 24)
 
         root.addLayout(stage, 1)
 
