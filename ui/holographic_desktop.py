@@ -6,13 +6,10 @@ import math
 import random
 import time
 
-from PySide6.QtCore import QPoint, QPointF, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QPoint, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QColor,
-    QConicalGradient,
-    QLinearGradient,
     QPainter,
-    QPainterPath,
     QPen,
     QPixmap,
     QRadialGradient,
@@ -96,10 +93,28 @@ class HolographicDesktopStage(QWidget):
         self._bubbles: list[tuple[float, float, float, float, bool]] = []
         for i in range(18):
             ang = rng.uniform(0.0, math.tau)
-            dist = rng.uniform(0.32, 0.94)
-            r = rng.uniform(3.2, 10.5)
+            dist = rng.uniform(0.32, 0.90)
+            r = rng.uniform(3.2, 9.5)
             hollow = (i % 3 != 0)
             self._bubbles.append((math.cos(ang) * dist, math.sin(ang) * dist, r, rng.uniform(0.0, 6.28), hollow))
+
+        # 20 independent single-color circular rings moving organically around Rocket
+        ring_rng = random.Random(31415)
+        self._circular_rings: list[tuple[float, float, float, float, float, float, float, bool, int, int, float, int]] = []
+        for i in range(20):
+            r_fac = ring_rng.uniform(0.52, 1.02)
+            drift = ring_rng.uniform(0.035, 0.11)
+            fx = ring_rng.uniform(0.31, 0.97)
+            fy = ring_rng.uniform(0.37, 1.03)
+            sx = ring_rng.uniform(0.0, math.tau)
+            sy = ring_rng.uniform(0.0, math.tau)
+            spin = ring_rng.choice((-1.0, 1.0)) * ring_rng.uniform(14.0, 46.0)
+            is_seg = (i % 5 != 0)  # Mix of full circular rings & rotating segmented circular rings
+            seg_n = ring_rng.choice((2, 3, 4, 5))
+            seg_span = ring_rng.randint(28, 74)
+            stroke = ring_rng.uniform(1.1, 2.3)
+            alpha_b = ring_rng.randint(120, 215)
+            self._circular_rings.append((r_fac, drift, fx, fy, sx, sy, spin, is_seg, seg_n, seg_span, stroke, alpha_b))
 
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._tick)
@@ -223,29 +238,6 @@ class HolographicDesktopStage(QWidget):
         if self.isVisible():
             self.update()
 
-    def _draw_star_flare(
-        self,
-        p: QPainter,
-        x: float,
-        y: float,
-        r: float,
-        intensity: float,
-        color: QColor | None = None,
-    ) -> None:
-        """Draw premultiplied alpha-safe colored/white lens flare star (clean over real desktop)."""
-        col = color or QColor(0, 217, 255)
-        g = QRadialGradient(QPointF(x, y), r)
-        g.setColorAt(0.0, QColor(242, 254, 255, int(235 * intensity)))
-        g.setColorAt(0.32, QColor(col.red(), col.green(), col.blue(), int(165 * intensity)))
-        g.setColorAt(1.0, QColor(col.red(), col.green(), col.blue(), 0))
-        p.setPen(Qt.NoPen)
-        p.setBrush(g)
-        p.drawEllipse(QPointF(x, y), r, r)
-
-        p.setPen(QPen(QColor(235, 254, 255, int(215 * intensity)), 1.5, Qt.SolidLine, Qt.RoundCap))
-        p.drawLine(QPointF(x - r * 1.05, y), QPointF(x + r * 1.05, y))
-        p.drawLine(QPointF(x, y - r * 1.05), QPointF(x, y + r * 1.05))
-
     def _rebuild_ring_cache(self, width: int, height: int, dpr: float) -> None:
         pix = QPixmap(max(1, int(round(width * dpr))), max(1, int(round(height * dpr))))
         pix.setDevicePixelRatio(dpr)
@@ -257,33 +249,17 @@ class HolographicDesktopStage(QWidget):
         w, h = float(width), float(height)
         cx = w * 0.50
         cy = h * 0.50
-        ring_r = min(w, h) * 0.415
+        ring_r = min(w, h) * 0.40
 
-        # 1. Translucent Multi-Tone Volumetric Halo (alpha fades strictly to 0 at edges)
-        aura = QRadialGradient(QPointF(cx, cy), ring_r * 1.12)
-        aura.setColorAt(0.0, QColor(0, 214, 255, 118))
-        aura.setColorAt(0.42, QColor(32, 112, 255, 64))
-        aura.setColorAt(0.72, QColor(145, 58, 255, 28))
-        aura.setColorAt(0.90, QColor(0, 190, 255, 10))
+        # Pure translucent single-color electric cyan volumetric glow (fades cleanly to alpha=0)
+        aura = QRadialGradient(QPointF(cx, cy), ring_r * 1.14)
+        aura.setColorAt(0.0, QColor(0, 224, 255, 118))
+        aura.setColorAt(0.45, QColor(0, 178, 255, 58))
+        aura.setColorAt(0.84, QColor(0, 195, 255, 16))
         aura.setColorAt(1.0, QColor(0, 217, 255, 0))
         p.setPen(Qt.NoPen)
         p.setBrush(aura)
-        p.drawEllipse(QPointF(cx, cy), ring_r * 1.12, ring_r * 1.12)
-
-        # 2. Subtle base guide circles & cardinal lens flare anchors
-        p.setBrush(Qt.NoBrush)
-        p.setPen(QPen(QColor(0, 190, 255, 58), 11.0))
-        p.drawEllipse(QPointF(cx, cy), ring_r, ring_r)
-        p.setPen(QPen(QColor(150, 245, 255, 145), 1.4))
-        p.drawEllipse(QPointF(cx, cy), ring_r, ring_r)
-        p.setPen(QPen(QColor(110, 145, 255, 110), 1.1))
-        p.drawEllipse(QPointF(cx, cy), ring_r * 0.89, ring_r * 0.89)
-
-        # Subtle cardinal flares with Cyan / Violet-Blue tint
-        self._draw_star_flare(p, cx, cy - ring_r, 26.0, 0.84, QColor(0, 232, 255))
-        self._draw_star_flare(p, cx, cy + ring_r, 26.0, 0.84, QColor(0, 232, 255))
-        self._draw_star_flare(p, cx - ring_r, cy, 24.0, 0.78, QColor(175, 75, 255))
-        self._draw_star_flare(p, cx + ring_r, cy, 24.0, 0.78, QColor(255, 68, 128))
+        p.drawEllipse(QPointF(cx, cy), ring_r * 1.14, ring_r * 1.14)
 
         p.end()
         self._ring_cache = pix
@@ -297,7 +273,7 @@ class HolographicDesktopStage(QWidget):
         w, h = float(self.width()), float(self.height())
         dpr = max(1.0, float(self.devicePixelRatioF()))
         cx, cy = w * 0.50, h * 0.50
-        ring_r = min(w, h) * 0.415
+        ring_r = min(w, h) * 0.40
 
         key = (self.width(), self.height(), dpr, self._quality)
         if self._ring_cache is None or self._ring_cache_key != key:
@@ -313,81 +289,15 @@ class HolographicDesktopStage(QWidget):
             (1.6 if self._state == "Speaking" else (1.35 if self._state == "Listening" else 1.0))
         )
 
-        # Gentle multi-color ambient pulse behind Rocket
-        pulse_g = QRadialGradient(QPointF(cx, cy), ring_r * 0.86)
-        pulse_g.setColorAt(0.0, QColor(0, 224, 255, int((52 + 48 * pulse) * le)))
-        pulse_g.setColorAt(0.55, QColor(115, 72, 255, int((22 + 24 * (1.0 - pulse)) * le)))
+        # Gentle single-color cyan ambient pulse behind Rocket
+        pulse_g = QRadialGradient(QPointF(cx, cy), ring_r * 0.88)
+        pulse_g.setColorAt(0.0, QColor(0, 228, 255, int((52 + 48 * pulse) * le)))
         pulse_g.setColorAt(1.0, QColor(0, 217, 255, 0))
         p.setPen(Qt.NoPen)
         p.setBrush(pulse_g)
-        p.drawEllipse(QPointF(cx, cy), ring_r * 0.86, ring_r * 0.86)
+        p.drawEllipse(QPointF(cx, cy), ring_r * 0.88, ring_r * 0.88)
 
-        # 1. Rotating Outer Chromatic Segmented Telemetry Ring (CW smooth chromatic sweep)
-        p.save()
-        p.translate(cx, cy)
-        outer_deg = (math.degrees(self._phase) * 14.0 * speed_mult) % 360.0
-        p.rotate(outer_deg)
-
-        cg_outer = QConicalGradient(QPointF(0, 0), 0.0)
-        cg_outer.setColorAt(0.00, QColor(0, 240, 255, 225))     # Electric Cyan
-        cg_outer.setColorAt(0.22, QColor(41, 121, 255, 220))    # Neon Cobalt
-        cg_outer.setColorAt(0.45, QColor(180, 72, 255, 225))    # Vivid Violet
-        cg_outer.setColorAt(0.68, QColor(255, 51, 102, 220))    # Crimson Rose
-        cg_outer.setColorAt(0.84, QColor(255, 184, 77, 220))    # Warm Amber-Gold
-        cg_outer.setColorAt(1.00, QColor(0, 240, 255, 225))     # Electric Cyan
-
-        # Rotating dashed degree tick ring
-        for deg in range(0, 360, 5):
-            rad = math.radians(deg)
-            is_maj = deg % 20 == 0
-            r0 = ring_r * (0.932 if is_maj else 0.964)
-            r1 = ring_r * (1.064 if is_maj else 1.018)
-            p.setPen(QPen(cg_outer, 2.3 if is_maj else 1.15, Qt.SolidLine, Qt.RoundCap))
-            p.drawLine(
-                QPointF(math.cos(rad) * r0, math.sin(rad) * r0),
-                QPointF(math.cos(rad) * r1, math.sin(rad) * r1),
-            )
-
-        # Glowing segmented chromatic arc blocks on outer perimeter
-        r_seg = ring_r * 1.042
-        seg_rect = QRectF(-r_seg, -r_seg, r_seg * 2, r_seg * 2)
-        p.setBrush(Qt.NoBrush)
-        p.setPen(QPen(cg_outer, 4.4, Qt.SolidLine, Qt.FlatCap))
-        for sd, sp in [(10, 26), (56, 18), (102, 26), (148, 20), (194, 26), (240, 18), (286, 28), (334, 18)]:
-            p.drawArc(seg_rect, sd * 16, sp * 16)
-        p.restore()
-
-        # 2. Counter-Rotating Dual-Color Inner HUD Rings (CCW Violet/Crimson & CW Cyan/Emerald)
-        p.save()
-        p.translate(cx, cy)
-        p.setBrush(Qt.NoBrush)
-
-        # Ring A (CCW Violet -> Crimson Rose gradient arcs)
-        ccw_deg = -(math.degrees(self._phase) * 24.0 * speed_mult) % 360.0
-        cg_inner_a = QConicalGradient(QPointF(0, 0), ccw_deg)
-        cg_inner_a.setColorAt(0.0, QColor(255, 56, 118, 230))
-        cg_inner_a.setColorAt(0.5, QColor(180, 74, 255, 230))
-        cg_inner_a.setColorAt(1.0, QColor(255, 56, 118, 230))
-        r_a = ring_r * 0.945
-        rect_a = QRectF(-r_a, -r_a, r_a * 2, r_a * 2)
-        p.setPen(QPen(cg_inner_a, 2.8, Qt.SolidLine, Qt.RoundCap))
-        for sd in (0, 120, 240):
-            p.drawArc(rect_a, int((ccw_deg + sd) * 16), 54 * 16)
-
-        # Ring B (CW Cyan -> Aurora Teal gradient arcs)
-        cw_deg = (math.degrees(self._phase) * 32.0 * speed_mult) % 360.0
-        cg_inner_b = QConicalGradient(QPointF(0, 0), cw_deg)
-        cg_inner_b.setColorAt(0.0, QColor(0, 245, 255, 230))
-        cg_inner_b.setColorAt(0.5, QColor(0, 255, 195, 225))
-        cg_inner_b.setColorAt(1.0, QColor(0, 245, 255, 230))
-        r_b = ring_r * 0.89
-        rect_b = QRectF(-r_b, -r_b, r_b * 2, r_b * 2)
-        p.setPen(QPen(cg_inner_b, 2.2, Qt.SolidLine, Qt.RoundCap))
-        for sd in (30, 150, 270):
-            p.drawArc(rect_b, int((cw_deg + sd) * 16), 44 * 16)
-        p.restore()
-
-        # 3. Centered Floating Full-Body Cyan Hologram Rocket (subtle levitation float)
+        # 1. Centered Floating Full-Body Cyan Hologram Rocket (subtle levitation float)
         if not self._avatar_pixmap.isNull():
             float_dy = math.sin(self._phase * 0.75) * 2.8
             target_h = max(210.0, ring_r * 1.66)
@@ -402,45 +312,39 @@ class HolographicDesktopStage(QWidget):
             self._sprite_rect = QRectF(sx0, sy0, target_w, target_h)
             p.drawPixmap(self._sprite_rect, scaled, QRectF(scaled.rect()))
 
-        # 4. Multi-Color 3D Gyroscopic Elliptical Moving Rings & Comet Star Flares
-        precess = math.sin(self._phase * 0.45) * 4.5
-        orbits = [
-            (-20.0 + precess, ring_r * 1.06, ring_r * 0.33, 1.05, QColor(0, 240, 255), QColor(41, 130, 255)),
-            (20.0 - precess, ring_r * 1.04, ring_r * 0.31, -1.25, QColor(255, 58, 118), QColor(255, 180, 68)),
-            (6.0, ring_r * 0.94, ring_r * 0.21, 0.85, QColor(186, 78, 255), QColor(0, 232, 255)),
-            (-52.0 + precess * 0.6, ring_r * 0.92, ring_r * 0.26, -0.95, QColor(0, 255, 200), QColor(8, 145, 255)),
-        ]
-        if self._quality == "low":
-            orbits = orbits[:2]
+        # 2. Many Single-Color Electric-Cyan Circular Rings Moving Randomly Around Rocket
+        ring_limit = 10 if self._quality == "low" else (16 if self._quality == "balanced" else len(self._circular_rings))
+        t_anim = self._phase * speed_mult
+        for (
+            r_fac, drift, fx, fy, sx, sy, spin, is_seg, seg_n, seg_span, stroke, alpha_b
+        ) in self._circular_rings[:ring_limit]:
+            # Independent non-repeating organic wandering center & subtle radius breathing
+            rx_c = cx + math.cos(t_anim * fx + sx) * (ring_r * drift) + math.sin(t_anim * fy * 0.6 + sy) * (ring_r * drift * 0.35)
+            ry_c = cy + math.sin(t_anim * fy + sy) * (ring_r * drift) + math.cos(t_anim * fx * 0.5 + sx) * (ring_r * drift * 0.35)
+            rad = ring_r * r_fac * (1.0 + 0.035 * math.sin(t_anim * fx * 1.3 + sx))
+            # Clamp max radius safely within transparent margin so edges always stay alpha == 0
+            rad = min(rad, min(w, h) * 0.46)
+            a_val = min(245, int(alpha_b * (0.62 + 0.38 * le)))
 
-        for tilt_deg, rx, ry, spd, col1, col2 in orbits:
-            p.save()
-            p.translate(cx, cy + ring_r * 0.12)
-            p.rotate(tilt_deg)
+            rect_r = QRectF(rx_c - rad, ry_c - rad, rad * 2.0, rad * 2.0)
             p.setBrush(Qt.NoBrush)
+            if is_seg:
+                rot_base = (math.degrees(t_anim) * (spin * 0.045) + math.degrees(sx)) % 360.0
+                # Soft cyan glow pass + crisp electric-cyan arc pass
+                p.setPen(QPen(QColor(0, 217, 255, int(a_val * 0.28)), stroke * 3.0, Qt.SolidLine, Qt.RoundCap))
+                step_d = 360.0 / float(seg_n)
+                for k in range(seg_n):
+                    p.drawArc(rect_r, int((rot_base + k * step_d) * 16), seg_span * 16)
+                p.setPen(QPen(QColor(135, 248, 255, a_val), stroke, Qt.SolidLine, Qt.RoundCap))
+                for k in range(seg_n):
+                    p.drawArc(rect_r, int((rot_base + k * step_d) * 16), seg_span * 16)
+            else:
+                p.setPen(QPen(QColor(0, 217, 255, int(a_val * 0.25)), stroke * 3.2))
+                p.drawEllipse(QPointF(rx_c, ry_c), rad, rad)
+                p.setPen(QPen(QColor(0, 232, 255, a_val), stroke))
+                p.drawEllipse(QPointF(rx_c, ry_c), rad, rad)
 
-            orb_grad = QLinearGradient(-rx, 0, rx, 0)
-            orb_grad.setColorAt(0.0, QColor(col1.red(), col1.green(), col1.blue(), int(185 * le + 45)))
-            orb_grad.setColorAt(0.5, QColor(215, 252, 255, int(190 * le + 40)))
-            orb_grad.setColorAt(1.0, QColor(col2.red(), col2.green(), col2.blue(), int(185 * le + 45)))
-
-            bloom_grad = QLinearGradient(-rx, 0, rx, 0)
-            bloom_grad.setColorAt(0.0, QColor(col1.red(), col1.green(), col1.blue(), 68))
-            bloom_grad.setColorAt(0.5, QColor(200, 245, 255, 52))
-            bloom_grad.setColorAt(1.0, QColor(col2.red(), col2.green(), col2.blue(), 68))
-
-            p.setPen(QPen(bloom_grad, 6.2))
-            p.drawEllipse(QPointF(0, 0), rx, ry)
-            p.setPen(QPen(orb_grad, 1.75))
-            p.drawEllipse(QPointF(0, 0), rx, ry)
-
-            # Travelling colored comet star flare along ellipse
-            t_ang = self._phase * spd * speed_mult
-            fx, fy = math.cos(t_ang) * rx, math.sin(t_ang) * ry
-            self._draw_star_flare(p, fx, fy, 17.0, 0.76 * le + 0.24, col1)
-            p.restore()
-
-        # State-reactive waves & scanning beam
+        # State-reactive cyan pulses
         if self._state == "Listening":
             prog = (self._phase * 0.28) % 1.0
             wr = ring_r * (0.78 + 0.26 * prog)
@@ -450,7 +354,7 @@ class HolographicDesktopStage(QWidget):
         elif self._state == "Thinking":
             prog = (self._phase * 0.35) % 1.0
             sy = (cy + ring_r * 0.75) - prog * (ring_r * 1.5)
-            p.setPen(QPen(QColor(180, 110, 255, int(135 * (1.0 - prog))), 1.8))
+            p.setPen(QPen(QColor(145, 250, 255, int(135 * (1.0 - prog))), 1.8))
             p.drawLine(QPointF(cx - ring_r * 0.68, sy), QPointF(cx + ring_r * 0.68, sy))
         elif self._exec_burst > 0.02:
             wr = ring_r * (0.88 + 0.22 * (1.0 - self._exec_burst))
@@ -463,28 +367,20 @@ class HolographicDesktopStage(QWidget):
             p.setPen(QPen(QColor(255, 48, 79, ea), 3.2))
             p.drawEllipse(QPointF(cx, cy), ring_r * 0.98, ring_r * 0.98)
 
-        # Multi-colored floating holographic circles & luminous particles inside sphere
+        # Single-color floating cyan holographic circles & particles around Rocket
         b_limit = 8 if self._quality == "low" else (14 if self._quality == "balanced" else len(self._bubbles))
-        bubble_palette = (
-            QColor(0, 230, 255),
-            QColor(180, 82, 255),
-            QColor(255, 72, 130),
-            QColor(0, 255, 200),
-            QColor(255, 190, 80),
-        )
-        for idx, (bx_f, by_f, br, seed, hollow) in enumerate(self._bubbles[:b_limit]):
+        for bx_f, by_f, br, seed, hollow in self._bubbles[:b_limit]:
             drift = math.sin(self._phase * 0.7 + seed) * 5.5
             bx = cx + bx_f * ring_r * 0.78 + drift
             by = cy + by_f * ring_r * 0.72 + math.cos(self._phase * 0.55 + seed) * 4.5
             tw = 0.45 + 0.55 * math.sin(self._phase * 1.3 + seed)
-            bc = bubble_palette[idx % len(bubble_palette)]
             if hollow:
                 p.setBrush(Qt.NoBrush)
-                p.setPen(QPen(QColor(bc.red(), bc.green(), bc.blue(), int(155 * tw + 45)), 1.35))
+                p.setPen(QPen(QColor(0, 232, 255, int(155 * tw + 45)), 1.35))
                 p.drawEllipse(QPointF(bx, by), br, br)
             else:
                 p.setPen(Qt.NoPen)
-                p.setBrush(QColor(bc.red(), bc.green(), bc.blue(), int(190 * tw + 45)))
+                p.setBrush(QColor(145, 250, 255, int(190 * tw + 45)))
                 p.drawEllipse(QPointF(bx, by), br * 0.42, br * 0.42)
 
         if not self._sprite_rect.isNull():
