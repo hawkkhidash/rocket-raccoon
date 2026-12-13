@@ -74,6 +74,22 @@ class RocketUISmokeTest(unittest.TestCase):
             for cmd_key in expected_cmds:
                 self.assertIn(cmd_key, win.home_view.commands_panel.buttons)
 
+            # Verify flat waveform in IDLE/silence and animated phase ONLY during speech/speaking
+            wf = win.home_view.listening_panel
+            p_idle0 = wf._phase
+            wf.set_mode("IDLE")
+            wf.set_audio_level(0.0)
+            wf.advance_phase(0.2)
+            self.assertEqual(wf._phase, p_idle0)  # Must stay flat straight line when idle
+            wf.set_mode("LISTENING")
+            wf.set_audio_level(0.0)
+            wf._audio_level = 0.0
+            wf.advance_phase(0.2)
+            self.assertEqual(wf._phase, p_idle0)  # Flat when mic active but silent
+            wf.set_audio_level(0.55)
+            wf.advance_phase(0.2)
+            self.assertGreater(wf._phase, p_idle0)  # Animates only when user actually speaks
+
             # Verify responsive geometry across desktop resolutions (no overlaps & Command Bar accessible)
             for rw, rh in [(1920, 1080), (1600, 900), (1366, 768), (1024, 600)]:
                 win.resize(rw, rh)

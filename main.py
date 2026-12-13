@@ -6,6 +6,7 @@ import ctypes
 import os
 import sys
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 
 from core.ai_engine import AIEngine
@@ -33,7 +34,9 @@ def _set_windows_app_id() -> None:
 
 def main() -> int:
     _set_windows_app_id()
+    QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     app = QApplication(sys.argv)
+    app.setAttribute(Qt.AA_UseHighDpiPixmaps, True) if hasattr(Qt, "AA_UseHighDpiPixmaps") else None
     app.setApplicationName("Rocket Raccoon")
     app.setOrganizationName("RocketRaccoon")
 

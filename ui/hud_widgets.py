@@ -1,4 +1,4 @@
-"""ROCKET AI — Futuristic Tactical HUD Primitives, Cityscape Backdrop, Vector Icons & Glowing Telemetry Bars."""
+"""ROCKET AI — 1080p HiDPI Tactical HUD Primitives, Smooth Cinematic Bokeh Backdrop & Vector Icons."""
 
 from __future__ import annotations
 
@@ -21,15 +21,17 @@ from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QSizePol
 
 
 def make_tactical_icon(kind: str, color: str = "#00D9FF", size: int = 20) -> QIcon:
-    """Render crisp cyan/red vector HUD icons with zero external SVG dependency."""
-    pix = QPixmap(size * 2, size * 2)
+    """Render 3x supersampled crisp vector HUD icons for 1080p/HiDPI sharpness."""
+    scale = 3.0
+    pix = QPixmap(int(size * scale), int(size * scale))
     pix.fill(Qt.transparent)
     p = QPainter(pix)
-    p.setRenderHint(QPainter.Antialiasing)
-    p.scale(2.0, 2.0)
+    p.setRenderHint(QPainter.Antialiasing, True)
+    p.setRenderHint(QPainter.SmoothPixmapTransform, True)
+    p.scale(scale, scale)
 
     c = QColor(color)
-    pen = QPen(c, 1.55, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+    pen = QPen(c, 1.45, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
     p.setPen(pen)
     p.setBrush(Qt.NoBrush)
     m = 3.0
@@ -140,7 +142,7 @@ def make_tactical_icon(kind: str, color: str = "#00D9FF", size: int = 20) -> QIc
 
 
 class CommandStageBackdrop(QFrame):
-    """Cyberpunk nocturnal skyscraper skyline, glowing windows & wet metallic amber/cyan floor (cached)."""
+    """True HiDPI smooth cinematic bokeh command-room atmosphere (zero jagged pixels or brick rects)."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -156,13 +158,14 @@ class CommandStageBackdrop(QFrame):
             self.update()
 
     def paintEvent(self, event) -> None:  # noqa: N802
-        dpr = float(self.devicePixelRatioF())
+        dpr = max(1.0, float(self.devicePixelRatioF()))
         key = (self.width(), self.height(), dpr, self._quality)
         if self._cached_bg is None or self._cached_key != key:
             self._cached_bg = self._render_backdrop(self.width(), self.height(), dpr, self._quality)
             self._cached_key = key
 
         painter = QPainter(self)
+        painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
         clip = event.rect()
         src = QRectF(clip.x() * dpr, clip.y() * dpr, clip.width() * dpr, clip.height() * dpr)
         painter.drawPixmap(QRectF(clip), self._cached_bg, src)
@@ -172,143 +175,123 @@ class CommandStageBackdrop(QFrame):
         pix = QPixmap(max(1, int(round(width * dpr))), max(1, int(round(height * dpr))))
         pix.setDevicePixelRatio(dpr)
         p = QPainter(pix)
-        p.setRenderHint(QPainter.Antialiasing)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        p.setRenderHint(QPainter.SmoothPixmapTransform, True)
         w, h = float(width), float(height)
         bounds = QRectF(0, 0, w, h)
 
-        # Deep atmospheric cyber night gradient
+        # Silk-smooth deep midnight obsidian base
         bg = QLinearGradient(0, 0, 0, h)
         bg.setColorAt(0.0, QColor("#020812"))
-        bg.setColorAt(0.35, QColor("#041328"))
-        bg.setColorAt(0.72, QColor("#071B36"))
-        bg.setColorAt(1.0, QColor("#01050C"))
+        bg.setColorAt(0.45, QColor("#031024"))
+        bg.setColorAt(0.75, QColor("#051731"))
+        bg.setColorAt(1.0, QColor("#01050B"))
         p.fillRect(bounds, bg)
 
-        # Cyberpunk futuristic tall skyscrapers with warm gold, crisp white & cyan bokeh lights (matching reference!)
-        rng = random.Random(42)
+        # Soft out-of-focus cinematic vertical architectural glass columns & bokeh orbs (NO sharp blocky bricks!)
         if quality != "low":
             p.save()
-            # Distant hazy towers layer + closer sharp towers layer on left & right wings
+            # Smooth vertical dark glass towers fading into depth
             towers = [
-                # Left city skyline towers
-                (0.00, 0.065, 0.04, 0.78, False),
-                (0.055, 0.055, 0.10, 0.78, True),
-                (0.105, 0.068, 0.02, 0.78, False),
-                (0.168, 0.052, 0.14, 0.78, True),
-                (0.218, 0.064, 0.06, 0.78, False),
-                (0.280, 0.050, 0.18, 0.78, True),
-                (0.328, 0.045, 0.22, 0.78, False),
-                # Center recessed skyline silhouettes
-                (0.380, 0.040, 0.12, 0.76, False),
-                (0.580, 0.042, 0.12, 0.76, False),
-                # Right city skyline towers
-                (0.625, 0.048, 0.20, 0.78, False),
-                (0.672, 0.054, 0.14, 0.78, True),
-                (0.725, 0.062, 0.04, 0.78, False),
-                (0.785, 0.056, 0.11, 0.78, True),
-                (0.840, 0.065, 0.03, 0.78, False),
-                (0.902, 0.058, 0.09, 0.78, True),
-                (0.955, 0.050, 0.05, 0.78, False),
+                (0.02, 0.08, 0.05, 0.77, False),
+                (0.11, 0.07, 0.14, 0.77, True),
+                (0.19, 0.09, 0.03, 0.77, False),
+                (0.29, 0.06, 0.18, 0.77, True),
+                (0.65, 0.06, 0.18, 0.77, True),
+                (0.72, 0.09, 0.04, 0.77, False),
+                (0.82, 0.07, 0.12, 0.77, True),
+                (0.90, 0.08, 0.05, 0.77, False),
             ]
-            for px, pw, y0, y1, warm_accent in towers:
-                tx = w * px
-                tw = w * pw
-                ty = h * y0
-                th = h * (y1 - y0)
-                tg = QLinearGradient(tx, ty, tx, ty + th)
-                tg.setColorAt(0.0, QColor(4, 15, 32, 220))
-                tg.setColorAt(0.65, QColor(6, 24, 48, 235))
-                tg.setColorAt(1.0, QColor(3, 12, 26, 200))
-                p.setPen(QPen(QColor(0, 217, 255, 38), 1.0))
+            for px, pw, y0, y1, warm in towers:
+                tx, tw, ty, th = w * px, w * pw, h * y0, h * (y1 - y0)
+                tg = QLinearGradient(tx, ty, tx + tw, ty + th)
+                tg.setColorAt(0.0, QColor(4, 15, 34, 0))
+                tg.setColorAt(0.35, QColor(5, 22, 46, 130))
+                tg.setColorAt(1.0, QColor(2, 9, 20, 0))
+                p.setPen(Qt.NoPen)
                 p.setBrush(tg)
                 p.drawRect(QRectF(tx, ty, tw, th))
 
-                # Vertical subtle light stripe on skyscraper facade
-                p.setPen(QPen(QColor(0, 217, 255, 58) if not warm_accent else QColor(255, 190, 90, 52), 1.4))
-                p.drawLine(QPointF(tx + tw * 0.12, ty + 6), QPointF(tx + tw * 0.12, ty + th * 0.9))
+                # Vertical architectural specular rim light line
+                beam = QLinearGradient(tx + tw * 0.2, ty, tx + tw * 0.2, ty + th)
+                beam.setColorAt(0.0, QColor(0, 217, 255, 0))
+                beam.setColorAt(0.45, QColor(255, 190, 88, 38) if warm else QColor(0, 217, 255, 42))
+                beam.setColorAt(1.0, QColor(0, 0, 0, 0))
+                p.setPen(QPen(beam, 1.2))
+                p.drawLine(QPointF(tx + tw * 0.2, ty), QPointF(tx + tw * 0.2, ty + th))
 
-                # Illuminated bokeh office/apartment windows
-                p.setPen(Qt.NoPen)
-                cols = 4 if quality == "balanced" else 5
-                row_step = 11.0 if quality == "high" else 14.0
-                y_cur = ty + 14.0
-                while y_cur < ty + th - 18.0:
-                    for c_idx in range(cols):
-                        if rng.random() < 0.42:
-                            wx = tx + 6.0 + c_idx * ((tw - 12.0) / cols)
-                            ww = max(3.0, (tw - 16.0) / cols * 0.68)
-                            wh = 4.2
-                            r_pick = rng.random()
-                            if r_pick < 0.52:
-                                # Warm golden / amber cyber city window bokeh
-                                col = QColor(255, 185, 78, rng.randint(60, 155))
-                            elif r_pick < 0.88:
-                                # Cool cyan window
-                                col = QColor(0, 217, 255, rng.randint(55, 145))
-                            else:
-                                # Crisp warm white highlight
-                                col = QColor(255, 245, 225, rng.randint(85, 165))
-                            p.setBrush(col)
-                            p.drawRect(QRectF(wx, y_cur, ww, wh))
-                    y_cur += row_step
-            # Soft depth-of-field cyber haze so foreground HUD & hologram pop cleanly
-            dof = QLinearGradient(0, 0, w, 0)
-            dof.setColorAt(0.0, QColor(2, 10, 22, 95))
-            dof.setColorAt(0.5, QColor(2, 10, 22, 118))
-            dof.setColorAt(1.0, QColor(2, 10, 22, 95))
-            p.fillRect(QRectF(0, 0, w, h * 0.78), dof)
+            # Soft photographic out-of-focus lens bokeh orbs (amber & cyan cityscape glow)
+            p.setCompositionMode(QPainter.CompositionMode_Plus)
+            p.setPen(Qt.NoPen)
+            rng = random.Random(108)
+            bokeh_count = 32 if quality == "balanced" else 48
+            for _ in range(bokeh_count):
+                side_left = rng.random() < 0.5
+                bx = (rng.uniform(0.02, 0.34) if side_left else rng.uniform(0.66, 0.98)) * w
+                by = rng.uniform(0.10, 0.72) * h
+                br = rng.uniform(10.0, 28.0)
+                col = (
+                    QColor(255, 178, 66, rng.randint(16, 40))
+                    if rng.random() < 0.58
+                    else QColor(0, 217, 255, rng.randint(18, 42))
+                )
+                bg_orb = QRadialGradient(QPointF(bx, by), br)
+                bg_orb.setColorAt(0.0, col)
+                bg_orb.setColorAt(0.55, QColor(col.red(), col.green(), col.blue(), col.alpha() // 2))
+                bg_orb.setColorAt(1.0, QColor(0, 0, 0, 0))
+                p.setBrush(bg_orb)
+                p.drawEllipse(QPointF(bx, by), br, br)
             p.restore()
 
-        # Soft atmospheric cyan center aura + vertical light curtains
-        c_glow = QRadialGradient(QPointF(w * 0.50, h * 0.44), w * 0.36)
-        c_glow.setColorAt(0.0, QColor(0, 217, 255, 105))
-        c_glow.setColorAt(0.45, QColor(8, 123, 255, 48))
+        # Central cyan atmospheric dome glow
+        c_glow = QRadialGradient(QPointF(w * 0.50, h * 0.44), w * 0.38)
+        c_glow.setColorAt(0.0, QColor(0, 217, 255, 92))
+        c_glow.setColorAt(0.48, QColor(8, 123, 255, 40))
         c_glow.setColorAt(1.0, QColor(2, 8, 18, 0))
         p.setPen(Qt.NoPen)
         p.setBrush(c_glow)
         p.drawRect(bounds)
 
         # Ceiling architectural perspective cyan rails
-        for x0, x1, alpha in [(0.0, 0.32, 130), (1.0, 0.68, 130), (0.14, 0.38, 60), (0.86, 0.62, 60)]:
-            g = QLinearGradient(w * x0, 0, w * x1, h * 0.16)
+        for x0, x1, alpha in [(0.0, 0.30, 115), (1.0, 0.70, 115), (0.14, 0.36, 48), (0.86, 0.64, 48)]:
+            g = QLinearGradient(w * x0, 0, w * x1, h * 0.15)
             g.setColorAt(0.0, QColor(0, 217, 255, alpha))
             g.setColorAt(1.0, QColor(0, 217, 255, 0))
-            p.setPen(QPen(g, 2.0))
-            p.drawLine(QPointF(w * x0, 0), QPointF(w * x1, h * 0.16))
+            p.setPen(QPen(g, 1.4))
+            p.drawLine(QPointF(w * x0, 0), QPointF(w * x1, h * 0.15))
 
-        # Glossy wet reflective dark glass command floor (y = 75%..100%)
+        # Smooth glossy obsidian command floor
         floor_y = h * 0.76
         floor_g = QLinearGradient(0, floor_y, 0, h)
         floor_g.setColorAt(0.0, QColor(2, 10, 24, 0))
-        floor_g.setColorAt(0.24, QColor(2, 11, 24, 215))
-        floor_g.setColorAt(0.70, QColor(4, 16, 36, 244))
+        floor_g.setColorAt(0.24, QColor(2, 11, 24, 218))
+        floor_g.setColorAt(0.70, QColor(4, 16, 36, 245))
         floor_g.setColorAt(1.0, QColor(1, 4, 10, 255))
         p.setPen(Qt.NoPen)
         p.setBrush(floor_g)
         p.drawRect(QRectF(0, floor_y, w, h - floor_y))
 
-        # Perspective cyan floor laser lines
         cx = w * 0.50
         for deg in range(-72, 76, 12):
             rad = math.radians(deg)
             x_end = cx + math.sin(rad) * w * 0.72
             lg = QLinearGradient(cx, floor_y + h * 0.02, x_end, h)
-            lg.setColorAt(0.0, QColor(0, 217, 255, 58))
+            lg.setColorAt(0.0, QColor(0, 217, 255, 45))
             lg.setColorAt(1.0, QColor(0, 217, 255, 0))
-            p.setPen(QPen(lg, 1.1))
+            p.setPen(QPen(lg, 0.9))
             p.drawLine(QPointF(cx, floor_y + h * 0.02), QPointF(x_end, h))
 
-        # Rich additive floor specular reflections: electric cyan center + warm golden-amber city reflections on flanks!
+        # Additive silky floor reflections: cyan core + subtle warm amber wing pools
         p.save()
         p.setCompositionMode(QPainter.CompositionMode_Plus)
         p.setPen(Qt.NoPen)
         for rx, ry, rxs, rys, col in [
-            (0.50, 0.86, 0.30, 0.09, QColor(0, 217, 255, 115)),
-            (0.50, 0.94, 0.24, 0.06, QColor(8, 123, 255, 110)),
-            (0.16, 0.92, 0.18, 0.07, QColor(255, 168, 55, 82)),   # Warm gold left wet reflection
-            (0.84, 0.92, 0.18, 0.07, QColor(255, 168, 55, 82)),   # Warm gold right wet reflection
-            (0.32, 0.90, 0.12, 0.05, QColor(0, 217, 255, 68)),
-            (0.68, 0.90, 0.12, 0.05, QColor(0, 217, 255, 68)),
+            (0.50, 0.86, 0.30, 0.09, QColor(0, 217, 255, 105)),
+            (0.50, 0.94, 0.24, 0.06, QColor(8, 123, 255, 95)),
+            (0.16, 0.92, 0.18, 0.07, QColor(255, 168, 55, 68)),
+            (0.84, 0.92, 0.18, 0.07, QColor(255, 168, 55, 68)),
+            (0.32, 0.90, 0.12, 0.05, QColor(0, 217, 255, 58)),
+            (0.68, 0.90, 0.12, 0.05, QColor(0, 217, 255, 58)),
         ]:
             rg = QRadialGradient(QPointF(w * rx, h * ry), w * rxs)
             rg.setColorAt(0.0, col)
@@ -317,26 +300,17 @@ class CommandStageBackdrop(QFrame):
             rg.setColorAt(1.0, c0)
             p.setBrush(rg)
             p.drawEllipse(QPointF(w * rx, h * ry), w * rxs, h * rys)
-
-        # Vertical wet reflection streaks on left & right floor edges
-        for sx_f, col in [(0.08, QColor(255, 180, 68, 55)), (0.14, QColor(0, 217, 255, 50)), (0.86, QColor(0, 217, 255, 50)), (0.92, QColor(255, 180, 68, 55))]:
-            vg = QLinearGradient(w * sx_f, floor_y + 10, w * sx_f, h)
-            vg.setColorAt(0.0, QColor(0, 0, 0, 0))
-            vg.setColorAt(0.5, col)
-            vg.setColorAt(1.0, QColor(0, 0, 0, 0))
-            p.setBrush(vg)
-            p.drawRect(QRectF(w * sx_f - 10, floor_y + 10, 20, h - floor_y - 10))
         p.restore()
 
         p.setBrush(Qt.NoBrush)
-        p.setPen(QPen(QColor(0, 217, 255, 145), 1.5))
+        p.setPen(QPen(QColor(0, 217, 255, 130), 1.0))
         p.drawRect(1, 1, int(w) - 2, int(h) - 2)
         p.end()
         return pix
 
 
 class TacticalHudPanel(QFrame):
-    """3D-perspective chamfered transparent navy glass HUD panel with luminous cyan corner brackets & bloom."""
+    """Crisp 1080p chamfered translucent navy glass HUD panel with silky cyan glow borders."""
 
     def __init__(
         self,
@@ -364,20 +338,20 @@ class TacticalHudPanel(QFrame):
 
     def paintEvent(self, _event) -> None:  # noqa: N802
         p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
+        p.setRenderHint(QPainter.Antialiasing, True)
         w, h = float(self.width()), float(self.height())
         if w < 12 or h < 12:
             return
 
-        chamfer = 16.0
-        tilt = 14.0
+        chamfer = 14.0
+        tilt = 12.0
         if self._angle_side == "left":
             poly = QPolygonF([
                 QPointF(chamfer, 3.0),
                 QPointF(w - 3.0, 3.0 + tilt),
                 QPointF(w - 3.0, h - chamfer),
                 QPointF(w - chamfer, h - 3.0),
-                QPointF(3.0, h - 3.0 - tilt * 0.32),
+                QPointF(3.0, h - 3.0 - tilt * 0.28),
                 QPointF(3.0, chamfer),
             ])
         elif self._angle_side == "right":
@@ -385,7 +359,7 @@ class TacticalHudPanel(QFrame):
                 QPointF(3.0, 3.0 + tilt),
                 QPointF(w - chamfer, 3.0),
                 QPointF(w - 3.0, chamfer),
-                QPointF(w - 3.0, h - 3.0 - tilt * 0.32),
+                QPointF(w - 3.0, h - 3.0 - tilt * 0.28),
                 QPointF(chamfer, h - 3.0),
                 QPointF(3.0, h - chamfer),
             ])
@@ -402,53 +376,48 @@ class TacticalHudPanel(QFrame):
             ])
 
         bg = QLinearGradient(0, 0, w, h)
-        bg.setColorAt(0.0, QColor(4, 18, 40, 210))
-        bg.setColorAt(0.55, QColor(3, 12, 28, 198))
-        bg.setColorAt(1.0, QColor(2, 9, 22, 216))
+        bg.setColorAt(0.0, QColor(4, 17, 38, 214))
+        bg.setColorAt(0.55, QColor(3, 11, 26, 204))
+        bg.setColorAt(1.0, QColor(2, 8, 20, 222))
         p.setPen(Qt.NoPen)
         p.setBrush(bg)
         p.drawPolygon(poly)
 
         if self._alert_state == "error":
-            rim_primary = QColor("#FF304F")
-            rim_secondary = QColor("#FF6078")
+            rim_primary, rim_secondary = QColor("#FF304F"), QColor("#FF6078")
         elif self._alert_state == "active":
-            rim_primary = QColor("#2CF4FF")
-            rim_secondary = QColor("#087BFF")
+            rim_primary, rim_secondary = QColor("#2CF4FF"), QColor("#087BFF")
         else:
-            rim_primary = QColor("#00D9FF")
-            rim_secondary = QColor("#087BFF")
+            rim_primary, rim_secondary = QColor("#00D9FF"), QColor("#087BFF")
 
-        # Multi-pass bright cyan/blue neon rim glow
         p.save()
         p.setCompositionMode(QPainter.CompositionMode_Plus)
         p.setBrush(Qt.NoBrush)
-        p.setPen(QPen(QColor(rim_primary.red(), rim_primary.green(), rim_primary.blue(), 62), 6.5))
+        p.setPen(QPen(QColor(rim_primary.red(), rim_primary.green(), rim_primary.blue(), 46), 4.8))
         p.drawPolygon(poly)
-        p.setPen(QPen(QColor(rim_secondary.red(), rim_secondary.green(), rim_secondary.blue(), 135), 2.4))
+        p.setPen(QPen(QColor(rim_secondary.red(), rim_secondary.green(), rim_secondary.blue(), 115), 1.6))
         p.drawPolygon(poly)
 
-        # Bright thick cyan reinforced upper corner brackets (signature reference look!)
-        bracket_c = QColor("#FF304F") if self._red_trim and self._alert_state == "active" else QColor("#66F5FF")
-        p.setPen(QPen(bracket_c, 3.0, Qt.SolidLine, Qt.RoundCap))
+        bracket_c = QColor("#FF304F") if self._red_trim and self._alert_state == "active" else QColor("#8AF7FF")
+        p.setPen(QPen(bracket_c, 2.2, Qt.SolidLine, Qt.RoundCap))
         if self._angle_side == "left":
             p.drawPolyline(QPolygonF([
-                QPointF(3.0, chamfer + 24.0),
+                QPointF(3.0, chamfer + 22.0),
                 QPointF(3.0, chamfer),
                 QPointF(chamfer, 3.0),
-                QPointF(w * 0.44, 3.0 + tilt * 0.42),
+                QPointF(w * 0.42, 3.0 + tilt * 0.40),
             ]))
             p.drawPolyline(QPolygonF([
-                QPointF(w - chamfer - 22.0, h - 3.0),
+                QPointF(w - chamfer - 20.0, h - 3.0),
                 QPointF(w - chamfer, h - 3.0),
                 QPointF(w - 3.0, h - chamfer),
             ]))
         elif self._angle_side == "right":
             p.drawPolyline(QPolygonF([
-                QPointF(w * 0.56, 3.0 + tilt * 0.42),
+                QPointF(w * 0.58, 3.0 + tilt * 0.40),
                 QPointF(w - chamfer, 3.0),
                 QPointF(w - 3.0, chamfer),
-                QPointF(w - 3.0, chamfer + 24.0),
+                QPointF(w - 3.0, chamfer + 22.0),
             ]))
             p.drawPolyline(QPolygonF([
                 QPointF(3.0, h - chamfer - 18.0),
@@ -457,14 +426,13 @@ class TacticalHudPanel(QFrame):
             ]))
         p.restore()
 
-        # Crisp white-cyan inner laser hairline border
         p.setBrush(Qt.NoBrush)
-        p.setPen(QPen(QColor(210, 250, 255, 165), 1.1))
+        p.setPen(QPen(QColor(210, 250, 255, 165), 0.9))
         p.drawPolygon(poly)
 
 
 class TacticalCommandButton(QPushButton):
-    """Reference-style icon + uppercase tactical command shortcut button."""
+    """Reference-style crisp icon + uppercase tactical command shortcut button."""
 
     def __init__(self, icon_kind: str, label: str, parent: QWidget | None = None) -> None:
         super().__init__(label, parent)
@@ -508,9 +476,9 @@ class TacticalCommandButton(QPushButton):
             self.setStyleSheet(
                 """
                 QPushButton {
-                    background-color: rgba(6, 28, 58, 0.38);
-                    color: #E4F7FF;
-                    border: 1px solid rgba(0, 217, 255, 0.18);
+                    background-color: rgba(6, 26, 54, 0.42);
+                    color: #E8F8FF;
+                    border: 1px solid rgba(0, 217, 255, 0.16);
                     border-left: 2px solid rgba(0, 217, 255, 0.65);
                     border-radius: 5px;
                     padding: 4px 10px;
@@ -520,18 +488,18 @@ class TacticalCommandButton(QPushButton):
                     letter-spacing: 1.0px;
                 }
                 QPushButton:hover {
-                    background-color: rgba(0, 217, 255, 0.24);
+                    background-color: rgba(0, 217, 255, 0.22);
                     border: 1px solid #00E5FF;
                     border-left: 3px solid #FFFFFF;
                     color: #FFFFFF;
                 }
-                QPushButton:pressed { background-color: rgba(8, 123, 255, 0.38); }
+                QPushButton:pressed { background-color: rgba(8, 123, 255, 0.36); }
                 """
             )
 
 
 class CyanTelemetryBar(QWidget):
-    """Bold glowing horizontal neon cyan bar matching SYSTEM STATUS in reference."""
+    """Crisp horizontal neon bar matching SYSTEM STATUS in reference."""
 
     def __init__(self, label: str, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -572,13 +540,13 @@ class CyanTelemetryBar(QWidget):
 
 
 class _GlowBarTrack(QWidget):
-    """High-contrast horizontal neon cyan bar track with bright inner glow."""
+    """Razor-sharp HiDPI horizontal glowing neon bar."""
 
     def __init__(self, warn_high: bool = True, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._val = 0.0
         self._warn_high = warn_high
-        self.setFixedHeight(13)
+        self.setFixedHeight(11)
 
     def set_value(self, val: float) -> None:
         if abs(val - self._val) >= 0.4:
@@ -587,14 +555,14 @@ class _GlowBarTrack(QWidget):
 
     def paintEvent(self, _event) -> None:  # noqa: N802
         p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
+        p.setRenderHint(QPainter.Antialiasing, True)
         w, h = float(self.width()), float(self.height())
-        p.setPen(QPen(QColor(0, 217, 255, 65), 1.0))
+        p.setPen(QPen(QColor(0, 217, 255, 65), 0.9))
         p.setBrush(QColor(6, 26, 56, 175))
-        p.drawRoundedRect(QRectF(0, 1.5, w, h - 3.0), 3.0, 3.0)
+        p.drawRoundedRect(QRectF(0, 1.5, w, h - 3.0), 2.5, 2.5)
 
         if self._val > 0.5:
-            fw = max(8.0, (w - 2.0) * (self._val / 100.0))
+            fw = max(6.0, (w - 2.0) * (self._val / 100.0))
             bar_r = QRectF(1.0, 2.0, fw, h - 4.0)
             p.setPen(Qt.NoPen)
             if self._warn_high and self._val >= 92.0:
@@ -604,13 +572,12 @@ class _GlowBarTrack(QWidget):
             else:
                 grad = QLinearGradient(0, 0, fw, 0)
                 grad.setColorAt(0.0, QColor("#087BFF"))
-                grad.setColorAt(0.55, QColor("#00D9FF"))
-                grad.setColorAt(1.0, QColor("#A6FBFF"))
+                grad.setColorAt(0.60, QColor("#00D9FF"))
+                grad.setColorAt(1.0, QColor("#BDFCFF"))
             p.setBrush(grad)
-            p.drawRoundedRect(bar_r, 2.5, 2.5)
-            # Soft glowing hot edge
-            p.setBrush(QColor(255, 255, 255, 210))
-            p.drawRoundedRect(QRectF(max(1.0, fw - 4.0), 2.5, 4.0, h - 5.0), 1.5, 1.5)
+            p.drawRoundedRect(bar_r, 2.0, 2.0)
+            p.setBrush(QColor(255, 255, 255, 220))
+            p.drawRoundedRect(QRectF(max(1.0, fw - 3.0), 2.3, 3.0, h - 4.6), 1.2, 1.2)
 
 
 class TacticalMicroStatusPill(QFrame):

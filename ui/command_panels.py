@@ -1,4 +1,4 @@
-"""ROCKET AI — Left & Right Command Centre Holographic Panels."""
+"""ROCKET AI — Crisp 1080p Left & Right Command Centre Holographic Panels."""
 
 from __future__ import annotations
 
@@ -30,54 +30,43 @@ from ui.hud_widgets import (
 def _panel_header_label(text: str) -> QLabel:
     lbl = QLabel(text)
     lbl.setStyleSheet(
-        "color: #EFF9FF; font-size: 12px; font-weight: 800; "
+        "color: #F4FBFF; font-size: 12px; font-weight: 800; "
         "letter-spacing: 1.4px; background: transparent;"
     )
     return lbl
 
 
 _CONTINENTS: list[list[tuple[float, float]]] = [
-    # North & Central America
     [
         (0.08, 0.21), (0.14, 0.17), (0.21, 0.18), (0.25, 0.21), (0.29, 0.20),
         (0.32, 0.23), (0.31, 0.27), (0.35, 0.28), (0.33, 0.33), (0.29, 0.38),
         (0.28, 0.42), (0.25, 0.41), (0.23, 0.46), (0.26, 0.50), (0.23, 0.49),
         (0.19, 0.44), (0.15, 0.36), (0.13, 0.27), (0.09, 0.25),
     ],
-    # Greenland
     [(0.34, 0.11), (0.42, 0.09), (0.44, 0.16), (0.39, 0.21), (0.35, 0.18)],
-    # South America
     [
         (0.26, 0.51), (0.30, 0.51), (0.35, 0.55), (0.39, 0.61), (0.37, 0.69),
         (0.33, 0.77), (0.30, 0.86), (0.28, 0.87), (0.26, 0.78), (0.25, 0.65),
         (0.24, 0.56),
     ],
-    # UK & Ireland
     [(0.44, 0.23), (0.46, 0.22), (0.465, 0.27), (0.44, 0.27)],
-    # Continental Europe & Scandinavia
     [
         (0.47, 0.26), (0.49, 0.21), (0.52, 0.16), (0.57, 0.16), (0.58, 0.23),
         (0.59, 0.30), (0.55, 0.34), (0.51, 0.33), (0.48, 0.35), (0.45, 0.33),
     ],
-    # Africa
     [
         (0.45, 0.38), (0.51, 0.37), (0.57, 0.39), (0.61, 0.45), (0.63, 0.49),
         (0.60, 0.59), (0.57, 0.69), (0.53, 0.74), (0.50, 0.65), (0.48, 0.54),
         (0.44, 0.48), (0.43, 0.42),
     ],
-    # Madagascar
     [(0.61, 0.64), (0.63, 0.62), (0.63, 0.70), (0.61, 0.70)],
-    # Eurasia, Middle East, India & SE Asia
     [
         (0.58, 0.18), (0.67, 0.15), (0.78, 0.16), (0.88, 0.20), (0.91, 0.24),
         (0.86, 0.30), (0.85, 0.37), (0.81, 0.43), (0.77, 0.51), (0.74, 0.46),
         (0.70, 0.52), (0.67, 0.44), (0.63, 0.44), (0.60, 0.38), (0.58, 0.31),
     ],
-    # Japan Archipelago
     [(0.86, 0.31), (0.88, 0.29), (0.885, 0.35), (0.86, 0.36)],
-    # Maritime SE Asia
     [(0.75, 0.54), (0.82, 0.53), (0.83, 0.58), (0.77, 0.59)],
-    # Australia & New Zealand
     [(0.78, 0.64), (0.85, 0.62), (0.89, 0.67), (0.88, 0.75), (0.82, 0.77), (0.77, 0.72)],
     [(0.91, 0.75), (0.93, 0.74), (0.92, 0.80), (0.90, 0.79)],
 ]
@@ -106,7 +95,7 @@ _NETWORK_LINKS: list[tuple[int, int]] = [
 
 
 class GlobalTacticalMapWidget(TacticalHudPanel):
-    """Left Panel A: Luminous 3D holographic globe & continent access map with real local IO status."""
+    """Left Panel A: Crisp HiDPI spherical holographic world access globe + real local IO rate."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__("GLOBAL TACTICAL ACCESS", angle_side="left", parent=parent)
@@ -141,46 +130,42 @@ class GlobalTacticalMapWidget(TacticalHudPanel):
     def paintEvent(self, event) -> None:  # noqa: N802
         super().paintEvent(event)
         p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
+        p.setRenderHint(QPainter.Antialiasing, True)
         w, h = float(self.width()), float(self.height())
-        map_rect = QRectF(14.0, 40.0, w - 28.0, max(72.0, h - 66.0))
+        map_rect = QRectF(14.0, 42.0, w - 28.0, max(72.0, h - 68.0))
         gcx, gcy = map_rect.center().x(), map_rect.center().y()
         gr = min(map_rect.width(), map_rect.height()) * 0.56
 
-        # Luminous curved holographic sphere backdrop (reference globe atmosphere)
         p.save()
         p.setCompositionMode(QPainter.CompositionMode_Plus)
         sphere_g = QRadialGradient(QPointF(gcx, gcy), gr)
-        sphere_g.setColorAt(0.0, QColor(0, 217, 255, 88))
-        sphere_g.setColorAt(0.62, QColor(8, 123, 255, 52))
-        sphere_g.setColorAt(0.95, QColor(0, 217, 255, 22))
+        sphere_g.setColorAt(0.0, QColor(0, 217, 255, 76))
+        sphere_g.setColorAt(0.65, QColor(8, 123, 255, 42))
+        sphere_g.setColorAt(0.96, QColor(0, 217, 255, 16))
         sphere_g.setColorAt(1.0, QColor(0, 217, 255, 0))
         p.setPen(Qt.NoPen)
         p.setBrush(sphere_g)
-        p.drawEllipse(QPointF(gcx, gcy), gr * 1.15, gr)
+        p.drawEllipse(QPointF(gcx, gcy), gr * 1.14, gr)
 
-        # Meridian ellipse curves on holographic globe
         p.setBrush(Qt.NoBrush)
-        p.setPen(QPen(QColor(0, 217, 255, 65), 1.0))
+        p.setPen(QPen(QColor(0, 217, 255, 58), 0.75))
         p.drawEllipse(QPointF(gcx, gcy), gr * 1.12, gr * 0.96)
         p.drawEllipse(QPointF(gcx, gcy), gr * 0.72, gr * 0.96)
         p.drawEllipse(QPointF(gcx, gcy), gr * 0.34, gr * 0.96)
         p.drawLine(QPointF(map_rect.left() + 8, gcy), QPointF(map_rect.right() - 8, gcy))
 
-        # High-bloom luminous electric cyan continents (multi-pass bloom + bright crisp coastline)
         for poly_pts in _CONTINENTS:
             poly = QPolygonF([
                 QPointF(map_rect.left() + px * map_rect.width(), map_rect.top() + py * map_rect.height())
                 for px, py in poly_pts
             ])
-            p.setPen(QPen(QColor(0, 225, 255, 95), 4.0))
-            p.setBrush(QColor(0, 217, 255, 115))
+            p.setPen(QPen(QColor(0, 225, 255, 62), 2.8))
+            p.setBrush(QColor(0, 217, 255, 100))
             p.drawPolygon(poly)
-            p.setPen(QPen(QColor(175, 252, 255, 215), 1.15))
+            p.setPen(QPen(QColor(185, 252, 255, 215), 0.85))
             p.setBrush(Qt.NoBrush)
             p.drawPolygon(poly)
 
-        # Glowing relay arcs & data packets
         for i, (a, b) in enumerate(_NETWORK_LINKS):
             ax, ay = _NETWORK_NODES[a]
             bx, by = _NETWORK_NODES[b]
@@ -190,7 +175,7 @@ class GlobalTacticalMapWidget(TacticalHudPanel):
             path = QPainterPath(p1)
             path.quadTo(ctrl, p2)
             p.setBrush(Qt.NoBrush)
-            p.setPen(QPen(QColor(0, 235, 255, 130), 1.1))
+            p.setPen(QPen(QColor(0, 235, 255, 115), 0.85))
             p.drawPath(path)
 
             if self._quality != "low":
@@ -200,33 +185,31 @@ class GlobalTacticalMapWidget(TacticalHudPanel):
                 qy = mt * mt * p1.y() + 2 * mt * t * ctrl.y() + t * t * p2.y()
                 p.setPen(Qt.NoPen)
                 p.setBrush(QColor(255, 255, 255, 230))
-                p.drawEllipse(QPointF(qx, qy), 2.2, 2.2)
+                p.drawEllipse(QPointF(qx, qy), 1.8, 1.8)
 
-        # Hot bright radial hub clusters
         p.setPen(Qt.NoPen)
         for idx, (nx, ny) in enumerate(_NETWORK_NODES):
             pt = QPointF(map_rect.left() + nx * map_rect.width(), map_rect.top() + ny * map_rect.height())
             pulse = 0.5 + 0.5 * math.sin(self._phase * 2.2 + idx * 1.1)
-            p.setBrush(QColor(0, 235, 255, int(90 + 95 * pulse)))
-            p.drawEllipse(pt, 6.5 + pulse * 3.0, 6.5 + pulse * 3.0)
+            p.setBrush(QColor(0, 235, 255, int(80 + 85 * pulse)))
+            p.drawEllipse(pt, 5.2 + pulse * 2.4, 5.2 + pulse * 2.4)
             p.setBrush(QColor("#FFFFFF"))
-            p.drawEllipse(pt, 2.3, 2.3)
+            p.drawEllipse(pt, 1.8, 1.8)
 
-        # Vertical scanning sweep
         if self._quality != "low":
             scan_t = (self._phase * 0.14) % 1.0
             sx = map_rect.left() + scan_t * map_rect.width()
-            sg = QLinearGradient(sx - 20.0, 0, sx + 2.0, 0)
+            sg = QLinearGradient(sx - 18.0, 0, sx + 2.0, 0)
             sg.setColorAt(0.0, QColor(0, 217, 255, 0))
-            sg.setColorAt(1.0, QColor(0, 235, 255, 95))
-            p.fillRect(QRectF(sx - 20.0, map_rect.top(), 22.0, map_rect.height()), sg)
-            p.setPen(QPen(QColor(190, 252, 255, 210), 1.4))
+            sg.setColorAt(1.0, QColor(0, 235, 255, 78))
+            p.fillRect(QRectF(sx - 18.0, map_rect.top(), 20.0, map_rect.height()), sg)
+            p.setPen(QPen(QColor(190, 252, 255, 200), 1.0))
             p.drawLine(QPointF(sx, map_rect.top()), QPointF(sx, map_rect.bottom()))
         p.restore()
 
 
 class ListeningWaveformWidget(TacticalHudPanel):
-    """Left Panel B: Dramatic electric-cyan plasma voice & speech oscilloscope."""
+    """Left Panel B: Strict flat straight laser line when silent; reactive HD spikes only when speaking."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__("IDLE", angle_side="left", parent=parent)
@@ -295,74 +278,82 @@ class ListeningWaveformWidget(TacticalHudPanel):
         self._target_level = max(0.0, min(1.0, float(level)))
 
     def advance_phase(self, step: float) -> None:
-        self._phase = (self._phase + step * 2.2) % (math.tau * 8.0)
-        self._audio_level += (self._target_level - self._audio_level) * 0.35
-        self._target_level *= 0.88
-        if self.isVisible():
+        self._audio_level += (self._target_level - self._audio_level) * 0.40
+        self._target_level *= 0.84
+        # Only animate phase & repaint when voice/speech is actively happening (zero unnecessary movement in IDLE/silence!)
+        has_voice_motion = (
+            self._mode == "SPEAKING"
+            or (self._mode == "LISTENING" and self._audio_level >= 0.03)
+        )
+        if has_voice_motion:
+            self._phase = (self._phase + step * 2.4) % (math.tau * 8.0)
+            if self.isVisible():
+                self.update()
+        elif self._audio_level > 0.005 and self.isVisible():
             self.update()
 
     def paintEvent(self, event) -> None:  # noqa: N802
         super().paintEvent(event)
         p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
+        p.setRenderHint(QPainter.Antialiasing, True)
         w, h = float(self.width()), float(self.height())
         cy = h * 0.56
         left = 18.0
         right = w - 18.0
         span = max(20.0, right - left)
 
-        if self._mode == "LISTENING":
-            amp_base = max(16.0, h * 0.17 + self._audio_level * (h * 0.24))
+        if self._mode == "LISTENING" and self._audio_level >= 0.03:
+            active_amp = max(4.0, self._audio_level * (h * 0.34))
             bar_col = QColor("#00E5FF")
         elif self._mode == "SPEAKING":
-            amp_base = max(16.0, h * 0.16 + max(0.32, self._audio_level) * (h * 0.23))
+            energy = max(0.28, self._audio_level)
+            active_amp = energy * (h * 0.32)
             bar_col = QColor("#45F0FF")
-        elif self._mode == "PROCESSING":
-            amp_base = max(14.0, h * 0.18 + 6.0 * abs(math.sin(self._phase * 1.6)))
-            bar_col = QColor("#087BFF")
         elif self._mode == "ERROR":
-            amp_base = 12.0
+            active_amp = 0.0
             bar_col = QColor("#FF304F")
         else:
-            amp_base = h * 0.15  # Visible crisp baseline wave (like reference!)
+            # Strict flat straight line when IDLE, PROCESSING, or mic silent
+            active_amp = 0.0
             bar_col = QColor("#00D9FF")
 
         p.save()
         p.setCompositionMode(QPainter.CompositionMode_Plus)
 
-        # Hot white-cyan plasma core haze centered on waveform
-        cg = QRadialGradient(QPointF(w * 0.5, cy), span * 0.34)
-        cg.setColorAt(0.0, QColor(140, 250, 255, 110 if self._mode != "ERROR" else 80))
-        cg.setColorAt(0.55, QColor(bar_col.red(), bar_col.green(), bar_col.blue(), 42))
-        cg.setColorAt(1.0, QColor(0, 0, 0, 0))
-        p.setPen(Qt.NoPen)
-        p.setBrush(cg)
-        p.drawEllipse(QPointF(w * 0.5, cy), span * 0.36, amp_base * 1.3)
-
-        # Bright center filament beam
-        p.setPen(QPen(QColor(210, 252, 255, 175), 1.4))
+        # Clean glowing straight laser baseline (always present, smooth flat line at rest)
+        p.setPen(QPen(QColor(bar_col.red(), bar_col.green(), bar_col.blue(), 85), 3.6, Qt.SolidLine, Qt.RoundCap))
+        p.drawLine(QPointF(left, cy), QPointF(right, cy))
+        p.setPen(QPen(QColor(215, 252, 255, 225) if self._mode != "ERROR" else bar_col, 1.35, Qt.SolidLine, Qt.RoundCap))
         p.drawLine(QPointF(left, cy), QPointF(right, cy))
 
-        # High-energy symmetrical spectral spikes with glowing cyan halos & white cores
-        bars = 42 if self._quality == "low" else 74
-        step_x = span / float(bars)
-        p.setPen(Qt.NoPen)
-        for i in range(bars):
-            norm = i / float(max(1, bars - 1))
-            env = (math.sin(norm * math.pi) ** 1.65)
-            spike = (
-                0.48 * abs(math.sin(self._phase * 2.1 + norm * 16.0))
-                + 0.34 * abs(math.cos(self._phase * 3.1 - norm * 27.0))
-                + 0.18 * abs(math.sin(norm * 51.0 + self._phase * 1.3))
-            )
-            bh = max(2.0, amp_base * env * spike * 1.65)
-            x = left + i * step_x
-            bw = max(1.2, step_x * 0.48)
+        # Only render vertical audio waveform needles when someone is actually speaking
+        if active_amp > 1.5:
+            cg = QRadialGradient(QPointF(w * 0.5, cy), span * 0.34)
+            cg.setColorAt(0.0, QColor(140, 250, 255, 95))
+            cg.setColorAt(0.6, QColor(bar_col.red(), bar_col.green(), bar_col.blue(), 36))
+            cg.setColorAt(1.0, QColor(0, 0, 0, 0))
+            p.setPen(Qt.NoPen)
+            p.setBrush(cg)
+            p.drawEllipse(QPointF(w * 0.5, cy), span * 0.36, active_amp * 1.15)
 
-            p.setBrush(QColor(bar_col.red(), bar_col.green(), bar_col.blue(), 110))
-            p.drawRoundedRect(QRectF(x - 1.0, cy - bh - 2.0, bw + 2.0, (bh + 2.0) * 2.0), 1.5, 1.5)
-            p.setBrush(QColor(225, 253, 255, 235) if bh > 7.5 else bar_col)
-            p.drawRoundedRect(QRectF(x, cy - bh, bw, bh * 2.0), 1.0, 1.0)
+            bars = 48 if self._quality == "low" else 84
+            step_x = span / float(bars)
+            for i in range(bars):
+                norm = i / float(max(1, bars - 1))
+                env = math.sin(norm * math.pi) ** 1.75
+                spike = (
+                    0.50 * abs(math.sin(self._phase * 2.3 + norm * 18.0))
+                    + 0.32 * abs(math.cos(self._phase * 3.4 - norm * 29.0))
+                    + 0.18 * abs(math.sin(norm * 53.0 + self._phase * 1.4))
+                )
+                bh = active_amp * env * spike
+                if bh < 1.0:
+                    continue
+                x = left + i * step_x
+                p.setPen(QPen(QColor(bar_col.red(), bar_col.green(), bar_col.blue(), 95), 2.2, Qt.SolidLine, Qt.RoundCap))
+                p.drawLine(QPointF(x, cy - bh), QPointF(x, cy + bh))
+                p.setPen(QPen(QColor(225, 253, 255, 235), 0.95, Qt.SolidLine, Qt.RoundCap))
+                p.drawLine(QPointF(x, cy - bh), QPointF(x, cy + bh))
         p.restore()
 
 
@@ -405,7 +396,7 @@ class CommandsMenuPanel(TacticalHudPanel):
 
 
 class AIProcessingStatusWidget(TacticalHudPanel):
-    """Right Panel A: Luminous thick segmented radar HUD + live AI state list."""
+    """Right Panel A: Crisp HiDPI radar HUD + live AI state list."""
 
     STATES = ("ANALYZING", "PROCESSING", "LEARNING", "ADAPTING", "READY")
 
@@ -486,7 +477,7 @@ class AIProcessingStatusWidget(TacticalHudPanel):
             return
 
         p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
+        p.setRenderHint(QPainter.Antialiasing, True)
         cx = float(rect.center().x())
         cy = float(rect.center().y())
         rad = min(rect.width(), rect.height()) * 0.45
@@ -494,43 +485,39 @@ class AIProcessingStatusWidget(TacticalHudPanel):
         p.save()
         p.setCompositionMode(QPainter.CompositionMode_Plus)
 
-        # Ambient cyan core glow inside radar
         rg = QRadialGradient(QPointF(cx, cy), rad)
-        rg.setColorAt(0.0, QColor(0, 217, 255, 78))
-        rg.setColorAt(0.65, QColor(8, 123, 255, 36))
+        rg.setColorAt(0.0, QColor(0, 217, 255, 68))
+        rg.setColorAt(0.65, QColor(8, 123, 255, 32))
         rg.setColorAt(1.0, QColor(0, 217, 255, 0))
         p.setPen(Qt.NoPen)
         p.setBrush(rg)
         p.drawEllipse(QPointF(cx, cy), rad, rad)
 
-        # Thick luminous segmented outer armor arcs (matching reference heavy radar bezel)
         p.setBrush(Qt.NoBrush)
         r_outer = QRectF(cx - rad * 1.01, cy - rad * 1.01, rad * 2.02, rad * 2.02)
-        p.setPen(QPen(QColor(0, 225, 255, 85), 8.0, Qt.SolidLine, Qt.FlatCap))
+        p.setPen(QPen(QColor(0, 225, 255, 72), 6.5, Qt.SolidLine, Qt.FlatCap))
         for sd, sp in [(20, 105), (145, 95), (260, 82)]:
             p.drawArc(r_outer, int((sd - self._angle * 0.35) * 16), sp * 16)
-        p.setPen(QPen(QColor(180, 252, 255, 235), 2.8, Qt.SolidLine, Qt.FlatCap))
+        p.setPen(QPen(QColor(195, 252, 255, 235), 2.0, Qt.SolidLine, Qt.FlatCap))
         for sd, sp in [(20, 105), (145, 95), (260, 82)]:
             p.drawArc(r_outer, int((sd - self._angle * 0.35) * 16), sp * 16)
 
-        # Inner range rings & radial reticle lines
         for f, alpha in [(0.78, 175), (0.52, 120), (0.28, 145), (0.12, 210)]:
-            p.setPen(QPen(QColor(0, 217, 255, alpha), 1.25))
+            p.setPen(QPen(QColor(0, 217, 255, alpha), 0.9))
             p.drawEllipse(QPointF(cx, cy), rad * f, rad * f)
 
         for deg in (0, 45, 90, 135):
             a = math.radians(deg)
-            p.setPen(QPen(QColor(0, 217, 255, 72), 1.0))
+            p.setPen(QPen(QColor(0, 217, 255, 65), 0.75))
             p.drawLine(
                 QPointF(cx - math.cos(a) * rad * 0.85, cy - math.sin(a) * rad * 0.85),
                 QPointF(cx + math.cos(a) * rad * 0.85, cy + math.sin(a) * rad * 0.85),
             )
 
-        # Rotating crisp radar sweep beam
         if self._quality != "low":
             sweep = QConicalGradient(QPointF(cx, cy), -self._angle)
-            sweep.setColorAt(0.0, QColor(140, 250, 255, 190))
-            sweep.setColorAt(0.16, QColor(0, 217, 255, 45))
+            sweep.setColorAt(0.0, QColor(145, 250, 255, 175))
+            sweep.setColorAt(0.16, QColor(0, 217, 255, 42))
             sweep.setColorAt(0.24, QColor(0, 217, 255, 0))
             sweep.setColorAt(1.0, QColor(0, 217, 255, 0))
             p.setPen(Qt.NoPen)
@@ -552,15 +539,15 @@ class _RadioTargetDot(QWidget):
 
     def paintEvent(self, _event) -> None:  # noqa: N802
         p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
+        p.setRenderHint(QPainter.Antialiasing, True)
         cx, cy = 7.0, 7.0
         col = QColor("#5EEFFF") if self._active else QColor(0, 217, 255, 140)
-        p.setPen(QPen(col, 1.5))
+        p.setPen(QPen(col, 1.3))
         p.setBrush(Qt.NoBrush)
-        p.drawEllipse(QPointF(cx, cy), 5.2, 5.2)
+        p.drawEllipse(QPointF(cx, cy), 5.0, 5.0)
         p.setPen(Qt.NoPen)
         p.setBrush(QColor("#FFFFFF") if self._active else QColor(0, 217, 255, 115))
-        p.drawEllipse(QPointF(cx, cy), 2.8 if self._active else 1.7, 2.8 if self._active else 1.7)
+        p.drawEllipse(QPointF(cx, cy), 2.5 if self._active else 1.5, 2.5 if self._active else 1.5)
 
 
 class SystemStatusPanel(TacticalHudPanel):

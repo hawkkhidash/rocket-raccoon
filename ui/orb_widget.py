@@ -43,7 +43,8 @@ class AssistantOrbWidget(QWidget):
         self._accent_red = QColor("#FF304F")
 
         assets_dir = get_bundle_root() / "ui" / "assets"
-        fb_path = assets_dir / "rocket_fullbody.png"
+        fb_hd_path = assets_dir / "rocket_fullbody_hd.png"
+        fb_path = fb_hd_path if fb_hd_path.exists() else (assets_dir / "rocket_fullbody.png")
         bust_path = assets_dir / "rocket_bust_clean.png"
         av_path = assets_dir / "rocket_avatar.png"
 
@@ -348,8 +349,9 @@ class AssistantOrbWidget(QWidget):
         pix.setDevicePixelRatio(dpr)
         pix.fill(Qt.transparent)
         p = QPainter(pix)
-        p.setRenderHint(QPainter.Antialiasing)
-        p.setRenderHint(QPainter.SmoothPixmapTransform)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        p.setRenderHint(QPainter.TextAntialiasing, True)
+        p.setRenderHint(QPainter.SmoothPixmapTransform, True)
 
         w, h = float(width), float(height)
         cx, cy, halo_r, podium_y = self._geometry_metrics(w, h)
@@ -412,24 +414,24 @@ class AssistantOrbWidget(QWidget):
             p.drawEllipse(QPointF(mr_cx, mr_cy), 5.0, 5.0)
             p.drawLine(QPointF(cx + halo_r * 0.85, cy - halo_r * 0.42), QPointF(mr_cx - 18.0, mr_cy + 10.0))
 
-            # Place left callouts safely inside [6px .. cx - halo_r * 0.84]
-            max_bx = max(8.0, cx - halo_r * 0.86)
-            box_w = min(74.0, max_bx - 10.0)
-            if box_w >= 46.0:
-                bx = max(8.0, max_bx - box_w - 18.0)
-                f_hud = QFont("Consolas", 7, QFont.Bold)
+            # Clean hairline futuristic callout ticks & micro telemetry text (matching 1080p HUD delicacy)
+            max_bx = max(12.0, cx - halo_r * 0.86)
+            if max_bx >= 76.0:
+                tx = max(12.0, max_bx - 82.0)
+                f_hud = QFont("Segoe UI", 7, QFont.DemiBold)
+                f_hud.setLetterSpacing(QFont.AbsoluteSpacing, 0.8)
                 p.setFont(f_hud)
-                for by, bh, tag, ty_join in [
-                    (cy - halo_r * 0.66, 22.0, "TAC-01", cy - halo_r * 0.40),
-                    (cy - halo_r * 0.08, 22.0, "SYNC OK", cy),
+                for by, tag, sub, ty_join in [
+                    (cy - halo_r * 0.66, "CORE // 01", "ONLINE", cy - halo_r * 0.40),
+                    (cy - halo_r * 0.08, "OPTIC SYNC", "ACTIVE", cy),
                 ]:
-                    p.setPen(QPen(QColor(0, 217, 255, 165), 1.2))
-                    p.setBrush(QColor(3, 14, 30, 185))
-                    p.drawRect(QRectF(bx, by, box_w, bh))
                     p.setPen(QColor("#A8F2FF"))
-                    p.drawText(QRectF(bx + 4.0, by, box_w - 8.0, bh), Qt.AlignCenter, tag)
-                    p.setPen(QPen(QColor(0, 217, 255, 145), 1.1))
-                    p.drawLine(QPointF(bx + box_w, by + bh * 0.5), QPointF(cx - halo_r * 0.85, ty_join))
+                    p.drawText(QRectF(tx, by, 68.0, 12.0), Qt.AlignLeft | Qt.AlignVCenter, tag)
+                    p.setPen(QColor(0, 217, 255, 160))
+                    p.drawText(QRectF(tx, by + 11.0, 68.0, 10.0), Qt.AlignLeft | Qt.AlignVCenter, sub)
+                    p.setPen(QPen(QColor(0, 217, 255, 130), 0.9))
+                    p.drawLine(QPointF(tx, by + 11.0), QPointF(tx + 62.0, by + 11.0))
+                    p.drawLine(QPointF(tx + 62.0, by + 11.0), QPointF(cx - halo_r * 0.85, ty_join))
         p.restore()
 
         # 2. 3D Metallic Futuristic Circular Command Platform / Podium Beneath Rocket's Boots

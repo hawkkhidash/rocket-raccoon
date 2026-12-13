@@ -7,6 +7,7 @@ import threading
 from PySide6.QtCore import QObject, QPoint, QThread, QTimer, Qt, Signal, Slot
 from PySide6.QtGui import QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
+    QApplication,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -210,7 +211,14 @@ class RocketMainWindow(QMainWindow):
         self.setWindowTitle("ROCKET AI — Tactical Command Centre")
         self.tools.windows.set_self_hwnd(int(self.winId()))
         self.setWindowFlags(Qt.Window | Qt.FramelessWindowHint)
-        self.resize(1366, 768)
+        screen = QApplication.primaryScreen()
+        if screen is not None:
+            avail = screen.availableGeometry()
+            tgt_w = min(1920, max(1280, avail.width()))
+            tgt_h = min(1080, max(720, avail.height()))
+            self.resize(tgt_w, tgt_h)
+        else:
+            self.resize(1920, 1080)
         self.setMinimumSize(1024, 600)
 
         icon_path = self.config.bundle_root / "ui" / "assets" / "rocket_icon.svg"
