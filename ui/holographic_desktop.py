@@ -9,6 +9,7 @@ import time
 from PySide6.QtCore import QPoint, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QColor,
+    QConicalGradient,
     QPainter,
     QPen,
     QPixmap,
@@ -98,23 +99,27 @@ class HolographicDesktopStage(QWidget):
             hollow = (i % 3 != 0)
             self._bubbles.append((math.cos(ang) * dist, math.sin(ang) * dist, r, rng.uniform(0.0, 6.28), hollow))
 
-        # 20 independent single-color circular rings moving organically around Rocket
-        ring_rng = random.Random(31415)
-        self._circular_rings: list[tuple[float, float, float, float, float, float, float, bool, int, int, float, int]] = []
-        for i in range(20):
-            r_fac = ring_rng.uniform(0.52, 1.02)
-            drift = ring_rng.uniform(0.035, 0.11)
-            fx = ring_rng.uniform(0.31, 0.97)
-            fy = ring_rng.uniform(0.37, 1.03)
-            sx = ring_rng.uniform(0.0, math.tau)
-            sy = ring_rng.uniform(0.0, math.tau)
-            spin = ring_rng.choice((-1.0, 1.0)) * ring_rng.uniform(14.0, 46.0)
-            is_seg = (i % 5 != 0)  # Mix of full circular rings & rotating segmented circular rings
-            seg_n = ring_rng.choice((2, 3, 4, 5))
-            seg_span = ring_rng.randint(28, 74)
-            stroke = ring_rng.uniform(1.1, 2.3)
-            alpha_b = ring_rng.randint(120, 215)
-            self._circular_rings.append((r_fac, drift, fx, fy, sx, sy, spin, is_seg, seg_n, seg_span, stroke, alpha_b))
+        # 18 sweeping tapered cyan energy arc trails matching reference Stark hologram animation
+        arc_rng = random.Random(31415)
+        self._energy_arcs: list[tuple[float, float, float, float, float, float, float, int]] = []
+        # (rx_fac, ry_fac, tilt_deg, start_deg, span_deg, spin_dps, stroke_w, alpha_base)
+        for i in range(18):
+            if i < 6:
+                # Circular sweeping plasma arcs around perimeter
+                rx_f = arc_rng.uniform(0.76, 1.03)
+                ry_f = rx_f
+                tilt = 0.0
+            else:
+                # 3D tilted gyroscopic energy orbital trails wrapping around Rocket
+                rx_f = arc_rng.uniform(0.84, 1.06)
+                ry_f = rx_f * arc_rng.uniform(0.32, 0.72)
+                tilt = arc_rng.choice((-68.0, -45.0, -24.0, 22.0, 46.0, 68.0)) + arc_rng.uniform(-7.0, 7.0)
+            sd = arc_rng.uniform(0.0, 360.0)
+            span = arc_rng.uniform(55.0, 145.0)
+            spin = arc_rng.choice((-1.0, 1.0)) * arc_rng.uniform(22.0, 62.0)
+            sw = arc_rng.uniform(1.6, 3.4)
+            ab = arc_rng.randint(155, 240)
+            self._energy_arcs.append((rx_f, ry_f, tilt, sd, span, spin, sw, ab))
 
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._tick)
@@ -312,37 +317,64 @@ class HolographicDesktopStage(QWidget):
             self._sprite_rect = QRectF(sx0, sy0, target_w, target_h)
             p.drawPixmap(self._sprite_rect, scaled, QRectF(scaled.rect()))
 
-        # 2. Many Single-Color Electric-Cyan Circular Rings Moving Randomly Around Rocket
-        ring_limit = 10 if self._quality == "low" else (16 if self._quality == "balanced" else len(self._circular_rings))
+        # 2. Sweeping Tapered Cyan Plasma Arcs & Gyroscopic Energy Trails (like Stark hologram recording)
+        arc_limit = 9 if self._quality == "low" else (14 if self._quality == "balanced" else len(self._energy_arcs))
         t_anim = self._phase * speed_mult
-        for (
-            r_fac, drift, fx, fy, sx, sy, spin, is_seg, seg_n, seg_span, stroke, alpha_b
-        ) in self._circular_rings[:ring_limit]:
-            # Independent non-repeating organic wandering center & subtle radius breathing
-            rx_c = cx + math.cos(t_anim * fx + sx) * (ring_r * drift) + math.sin(t_anim * fy * 0.6 + sy) * (ring_r * drift * 0.35)
-            ry_c = cy + math.sin(t_anim * fy + sy) * (ring_r * drift) + math.cos(t_anim * fx * 0.5 + sx) * (ring_r * drift * 0.35)
-            rad = ring_r * r_fac * (1.0 + 0.035 * math.sin(t_anim * fx * 1.3 + sx))
-            # Clamp max radius safely within transparent margin so edges always stay alpha == 0
-            rad = min(rad, min(w, h) * 0.46)
-            a_val = min(245, int(alpha_b * (0.62 + 0.38 * le)))
+        precess_wave = math.sin(self._phase * 0.48) * 6.0
 
-            rect_r = QRectF(rx_c - rad, ry_c - rad, rad * 2.0, rad * 2.0)
-            p.setBrush(Qt.NoBrush)
-            if is_seg:
-                rot_base = (math.degrees(t_anim) * (spin * 0.045) + math.degrees(sx)) % 360.0
-                # Soft cyan glow pass + crisp electric-cyan arc pass
-                p.setPen(QPen(QColor(0, 217, 255, int(a_val * 0.28)), stroke * 3.0, Qt.SolidLine, Qt.RoundCap))
-                step_d = 360.0 / float(seg_n)
-                for k in range(seg_n):
-                    p.drawArc(rect_r, int((rot_base + k * step_d) * 16), seg_span * 16)
-                p.setPen(QPen(QColor(135, 248, 255, a_val), stroke, Qt.SolidLine, Qt.RoundCap))
-                for k in range(seg_n):
-                    p.drawArc(rect_r, int((rot_base + k * step_d) * 16), seg_span * 16)
+        # Subtle inner/outer circular cyan anchor rings
+        p.setBrush(Qt.NoBrush)
+        p.setPen(QPen(QColor(0, 224, 255, int(68 * le + 24)), 1.2))
+        p.drawEllipse(QPointF(cx, cy), ring_r * 0.96, ring_r * 0.96)
+        p.setPen(QPen(QColor(0, 224, 255, int(52 * le + 18)), 1.0))
+        p.drawEllipse(QPointF(cx, cy), ring_r * 0.84, ring_r * 0.84)
+
+        for idx, (rx_f, ry_f, tilt, sd, span, spin, sw, ab) in enumerate(self._energy_arcs[:arc_limit]):
+            rx = min(ring_r * rx_f, min(w, h) * 0.45)
+            ry = min(ring_r * ry_f, min(w, h) * 0.45)
+            cur_deg = (sd + t_anim * (spin * 0.95)) % 360.0
+            a_head = min(255, int(ab * (0.68 + 0.32 * le)))
+
+            p.save()
+            p.translate(cx, cy)
+            if tilt != 0.0:
+                p.rotate(tilt + precess_wave * (1.0 if idx % 2 == 0 else -1.0))
+
+            # Conical gradient aligned with arc head -> smooth luminous cyan-white tail taper
+            head_deg = (cur_deg + span) if spin >= 0 else cur_deg
+            cg = QConicalGradient(QPointF(0, 0), head_deg)
+            if spin >= 0:
+                t_norm = min(0.95, span / 360.0)
+                cg.setColorAt(0.00, QColor(235, 254, 255, a_head))
+                cg.setColorAt(t_norm * 0.35, QColor(0, 232, 255, int(a_head * 0.82)))
+                cg.setColorAt(t_norm, QColor(0, 195, 255, 0))
+                cg.setColorAt(min(0.99, t_norm + 0.01), QColor(0, 195, 255, 0))
             else:
-                p.setPen(QPen(QColor(0, 217, 255, int(a_val * 0.25)), stroke * 3.2))
-                p.drawEllipse(QPointF(rx_c, ry_c), rad, rad)
-                p.setPen(QPen(QColor(0, 232, 255, a_val), stroke))
-                p.drawEllipse(QPointF(rx_c, ry_c), rad, rad)
+                t_norm = min(0.95, span / 360.0)
+                cg.setColorAt(0.00, QColor(235, 254, 255, a_head))
+                cg.setColorAt(max(0.02, 1.0 - t_norm * 0.35), QColor(0, 232, 255, int(a_head * 0.82)))
+                cg.setColorAt(max(0.01, 1.0 - t_norm), QColor(0, 195, 255, 0))
+
+            rect_arc = QRectF(-rx, -ry, rx * 2.0, ry * 2.0)
+            p.setBrush(Qt.NoBrush)
+            # Outer soft cyan plasma bloom + sharp incandescent head-to-tail ribbon
+            p.setPen(QPen(QColor(0, 220, 255, int(a_head * 0.24)), sw * 3.2, Qt.SolidLine, Qt.RoundCap))
+            p.drawArc(rect_arc, int(cur_deg * 16), int(span * 16))
+            p.setPen(QPen(cg, sw, Qt.SolidLine, Qt.RoundCap))
+            p.drawArc(rect_arc, int(cur_deg * 16), int(span * 16))
+
+            # Bright glowing spark dot at leading tip of major arcs
+            if idx % 2 == 0:
+                hr = math.radians(-head_deg)
+                hx, hy = math.cos(hr) * rx, math.sin(hr) * ry
+                sg = QRadialGradient(QPointF(hx, hy), sw * 3.8)
+                sg.setColorAt(0.0, QColor(245, 255, 255, a_head))
+                sg.setColorAt(0.4, QColor(0, 230, 255, int(a_head * 0.55)))
+                sg.setColorAt(1.0, QColor(0, 217, 255, 0))
+                p.setPen(Qt.NoPen)
+                p.setBrush(sg)
+                p.drawEllipse(QPointF(hx, hy), sw * 3.8, sw * 3.8)
+            p.restore()
 
         # State-reactive cyan pulses
         if self._state == "Listening":
