@@ -144,10 +144,10 @@ def _extract_feathered_patch(
 class RocketCharacterRig:
     """Shared layered 2D Rocket Raccoon character rig with phoneme lip-sync, muzzle & body motion."""
 
-    # Normalized landmark coordinates on rocket_hologram_hd.png / rocket_fullbody_hd.png
+    # Exact normalized landmark coordinates on 1176x1510 rocket_hologram_hd.png / rocket_fullbody_hd.png
     _FB_EYE_L = (0.384, 0.265)
     _FB_EYE_R = (0.562, 0.262)
-    _FB_MOUTH = (0.470, 0.333)
+    _FB_MOUTH = (0.472, 0.344)
 
     def __init__(self) -> None:
         now = time.monotonic()
@@ -378,33 +378,33 @@ class RocketCharacterRig:
             tgt_bl, tgt_br = -2.4, -2.4
             tgt_gx, tgt_gy = self.glance_target
             tgt_squint = 0.48
-            tgt_tilt = 1.4 * math.sin(now * 9.0)
-            tgt_nod = 1.8 * abs(math.sin(now * 12.0))
-            tgt_ear_l, tgt_ear_r = -2.0, -2.0
+            tgt_tilt = 1.2 * math.sin(now * 8.0)
+            tgt_nod = 0.0
+            tgt_ear_l, tgt_ear_r = -1.6, -1.6
         elif active_emo in ("excited", "surprised"):
-            tgt_bl, tgt_br = -2.6, -2.6
+            tgt_bl, tgt_br = -2.4, -2.4
             tgt_gx, tgt_gy = self.glance_target
-            tgt_tilt = 1.1 * math.sin(phase * 1.4)
-            tgt_ear_l, tgt_ear_r = -2.2, -2.2
+            tgt_tilt = 0.9 * math.sin(phase * 1.4)
+            tgt_ear_l, tgt_ear_r = -1.8, -1.8
         elif active_emo == "confused":
-            tgt_bl, tgt_br = -2.3, 0.6
+            tgt_bl, tgt_br = -2.2, 0.6
             tgt_gx, tgt_gy = -1.2, -0.6
-            tgt_tilt = 3.2
-            tgt_ear_l, tgt_ear_r = -1.8, 1.0
+            tgt_tilt = 2.6
+            tgt_ear_l, tgt_ear_r = -1.5, 0.8
         elif active_emo == "sigh":
             tgt_bl, tgt_br = 1.3, 1.3
             tgt_gx, tgt_gy = (0.0, 0.7)
             tgt_squint = 0.25
-            tgt_nod = 1.6
-            tgt_ear_l, tgt_ear_r = 1.5, 1.5
+            tgt_nod = 0.0
+            tgt_ear_l, tgt_ear_r = 1.2, 1.2
         elif state == "Speaking":
             tgt_bl = -1.2 * max(self.speech_energy, 0.35)
             tgt_br = -0.8 * max(self.speech_energy, 0.35)
             tgt_gx, tgt_gy = self.glance_target
-            tgt_tilt = 1.0 * math.sin(phase * 0.9)
-            tgt_nod = -0.8 * self.mouth_open
-            tgt_ear_l = -0.7 * self.speech_energy
-            tgt_ear_r = -0.7 * self.speech_energy
+            tgt_tilt = 0.8 * math.sin(phase * 0.9)
+            tgt_nod = 0.0
+            tgt_ear_l = -0.6 * self.speech_energy
+            tgt_ear_r = -0.6 * self.speech_energy
         elif state == "Listening":
             tgt_bl, tgt_br, tgt_gx, tgt_gy = -1.0, -1.0, 0.0, 0.0
             tgt_tilt = 0.9
@@ -459,13 +459,13 @@ class RocketCharacterRig:
             scaled, sw, sh, dpr, 0.365, 0.275, 0.210, 0.062, solid_r=0.55
         )
         self._jaw_pix, self._jaw_uv = _extract_feathered_patch(
-            scaled, sw, sh, dpr, 0.410, 0.332, 0.125, 0.042, solid_r=0.55
+            scaled, sw, sh, dpr, 0.422, 0.344, 0.100, 0.026, solid_r=0.38
         )
         self._cheek_l_pix, self._cheek_l_uv = _extract_feathered_patch(
-            scaled, sw, sh, dpr, 0.382, 0.295, 0.060, 0.036, solid_r=0.48
+            scaled, sw, sh, dpr, 0.372, 0.302, 0.056, 0.036, solid_r=0.45
         )
         self._cheek_r_pix, self._cheek_r_uv = _extract_feathered_patch(
-            scaled, sw, sh, dpr, 0.506, 0.295, 0.060, 0.036, solid_r=0.48
+            scaled, sw, sh, dpr, 0.518, 0.302, 0.056, 0.036, solid_r=0.45
         )
         self._brow_l_pix, self._brow_l_uv = _extract_feathered_patch(
             scaled, sw, sh, dpr, 0.355, 0.222, 0.068, 0.026, solid_r=0.50
@@ -500,10 +500,10 @@ class RocketCharacterRig:
         body_rect = QRectF(sx0, sy0, w, h)
         p.drawPixmap(body_rect, scaled, QRectF(scaled.rect()))
 
-        # 2. Animated Head Pivot Transform (tilt + nod + ears + entire face/muzzle/mouth)
+        # 2. Animated Head Pivot Transform (tilt + ears + entire face/muzzle/mouth locked together)
         p.save()
         neck_pivot = QPointF(sx0 + w * 0.48, sy0 + h * 0.39)
-        p.translate(neck_pivot.x(), neck_pivot.y() + self.head_nod_y)
+        p.translate(neck_pivot.x(), neck_pivot.y())
         p.rotate(self.head_tilt_deg)
         p.translate(-neck_pivot.x(), -neck_pivot.y())
 
@@ -525,24 +525,14 @@ class RocketCharacterRig:
             if brow_pix is not None and abs(dy) > 0.12:
                 p.drawPixmap(_uv_rect(brow_uv, 0.0, dy), brow_pix, QRectF(brow_pix.rect()))
 
-        # Cheeks (lift & flare on EE / AA / laughing)
-        cheek_dx = self.spread_x * 2.2
-        cheek_dy = -self.mouth_open * 1.4 - max(0.0, self.spread_x) * 1.5
-        if abs(cheek_dx) > 0.12 or abs(cheek_dy) > 0.12:
+        # Cheeks (subtle horizontal flare on EE / AA / laughing — never shifts vertically over eyes/nose)
+        cheek_dx = self.spread_x * 1.8
+        cheek_dy = -max(0.0, self.spread_x) * 0.8
+        if abs(cheek_dx) > 0.15 or abs(cheek_dy) > 0.15:
             if self._cheek_l_pix is not None:
                 p.drawPixmap(_uv_rect(self._cheek_l_uv, -cheek_dx, cheek_dy), self._cheek_l_pix, QRectF(self._cheek_l_pix.rect()))
             if self._cheek_r_pix is not None:
                 p.drawPixmap(_uv_rect(self._cheek_r_uv, cheek_dx, cheek_dy), self._cheek_r_pix, QRectF(self._cheek_r_pix.rect()))
-
-        # Upper Muzzle / Nose / Whisker Area deformation
-        if self._upper_muzzle_pix is not None and (self.mouth_open > 0.04 or abs(self.muzzle_flare) > 0.05):
-            muz_dy = -self.mouth_open * 1.6 - max(0.0, self.muzzle_flare) * 1.0
-            muz_dw = self.muzzle_flare * 5.0
-            p.drawPixmap(
-                _uv_rect(self._upper_muzzle_uv, 0.0, muz_dy, dw=muz_dw),
-                self._upper_muzzle_pix,
-                QRectF(self._upper_muzzle_pix.rect()),
-            )
 
         # Eyes: Blink + Laugh/Angry Squint + Gaze Glints
         eye_centers = (
@@ -589,39 +579,41 @@ class RocketCharacterRig:
             hw = w * (0.036 * (1.0 + 0.08 * spread))
             p.drawLine(QPointF(mx - hw, my + 0.8), QPointF(mx + hw, my + 0.8))
         elif open_y > 0.02:
-            jaw_drop = open_y * h * 0.028
+            # Top of mouth stays FIXED at my (0.344*h); opening expands strictly DOWNWARD
+            jaw_drop = open_y * h * 0.022
             round_f = max(0.0, -spread)
             wide_f = max(0.0, spread)
-            cav_rx = w * max(0.017, 0.036 * (1.0 + 0.40 * wide_f - 0.38 * round_f))
-            cav_ry = max(1.6, jaw_drop * (0.72 + 0.24 * round_f))
+            cav_rx = w * max(0.016, 0.034 * (1.0 + 0.36 * wide_f - 0.34 * round_f))
+            cav_ry = max(1.4, jaw_drop * 0.50)
+            cav_cy = my + cav_ry * 0.90
 
-            # Oral cavity
+            # Oral cavity anchored below upper lip crease my
             p.setPen(Qt.NoPen)
             p.setBrush(QColor(2, 12, 34, 248))
-            p.drawEllipse(QPointF(mx, my + jaw_drop * 0.35), cav_rx, cav_ry)
+            p.drawEllipse(QPointF(mx, cav_cy), cav_rx, cav_ry)
 
-            # Upper teeth (EE, FF, TH, AA, L)
+            # Upper teeth pinned right beneath upper lip my
             if teeth > 0.20 and open_y > 0.09:
-                tooth_w = cav_rx * 1.28
-                tooth_h = max(1.4, min(cav_ry * 0.52, h * 0.0065 * teeth))
+                tooth_w = cav_rx * 1.24
+                tooth_h = max(1.2, min(cav_ry * 0.60, h * 0.0055 * teeth))
                 p.setBrush(QColor(195, 250, 255, int(222 * min(1.0, teeth))))
-                p.drawRoundedRect(QRectF(mx - tooth_w * 0.5, my + jaw_drop * 0.05, tooth_w, tooth_h), 1.8, 1.8)
+                p.drawRoundedRect(QRectF(mx - tooth_w * 0.5, my + 0.8, tooth_w, tooth_h), 1.6, 1.6)
 
-            # Tongue visibility (TH, L, or wide AA)
-            if (tongue > 0.25 or open_y > 0.34) and cav_ry > 2.2:
-                tg_y = my + jaw_drop * (0.28 if tongue > 0.3 else 0.58)
-                tg_rx = cav_rx * (0.62 if tongue > 0.3 else 0.54)
+            # Tongue visibility (TH, L, or wide AA) inside lower cavity
+            if (tongue > 0.25 or open_y > 0.34) and cav_ry > 2.0:
+                tg_y = my + cav_ry * (0.75 if tongue > 0.3 else 1.22)
+                tg_rx = cav_rx * (0.60 if tongue > 0.3 else 0.52)
                 tg_ry = cav_ry * (0.42 if tongue > 0.3 else 0.36)
                 p.setBrush(QColor(0, 182, 248, int(135 * max(open_y, tongue))))
                 p.drawEllipse(QPointF(mx, tg_y), tg_rx, tg_ry)
 
-            # Holographic lip contour rim
-            p.setPen(QPen(QColor(0, 210, 255, 110), 1.05))
+            # Softly blended holographic lip contour
+            p.setPen(QPen(QColor(0, 175, 235, 68), 0.9))
             p.setBrush(Qt.NoBrush)
-            p.drawEllipse(QPointF(mx, my + jaw_drop * 0.35), cav_rx, cav_ry)
+            p.drawEllipse(QPointF(mx, cav_cy), cav_rx, cav_ry)
             p.setPen(Qt.NoPen)
 
-            # Lower Jaw + Chin Fur Drop
+            # Lower Jaw + Chin Fur drops strictly DOWNWARD from v=0.344
             if self._jaw_pix is not None:
                 p.drawPixmap(
                     _uv_rect(self._jaw_uv, 0.0, jaw_drop),

@@ -356,6 +356,8 @@ class RocketUISmokeTest(unittest.TestCase):
             for _ in range(15):
                 widget._tick()
             self.assertEqual(widget._mouth_open, 0.0)
+            self.assertEqual(widget.rig._FB_MOUTH, (0.472, 0.344))
+            self.assertEqual(widget.rig.head_nod_y, 0.0)
             widget.close()
         app.processEvents()
 
