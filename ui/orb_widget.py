@@ -1,4 +1,4 @@
-"""ROCKET AI — Central Tactical Raccoon Holographic Stage, HUD Rings & Phoneme Lip-Sync."""
+"""ROCKET AI — Full-Body Tactical Raccoon Stage, Blooming Circular HUD Rings, 3D Podium & Viseme Lip-Sync."""
 
 from __future__ import annotations
 
@@ -12,7 +12,6 @@ from PySide6.QtGui import (
     QFont,
     QLinearGradient,
     QPainter,
-    QPainterPath,
     QPen,
     QPixmap,
     QPolygonF,
@@ -24,7 +23,14 @@ from core.config import get_bundle_root
 
 
 class AssistantOrbWidget(QWidget):
-    """Centerpiece Tactical Raccoon AI Hologram Stage with rotating HUD rings, platform, banner & Viseme lip-sync."""
+    """Centerpiece Full-Body Rocket Hologram Stage matching the Raccoon AI reference blueprint."""
+
+    # Exact landmark coordinates measured on 588x850 rocket_fullbody.png (aspect 294:425)
+    _FB_EYE_L = (0.384, 0.236)
+    _FB_EYE_R = (0.562, 0.232)
+    _FB_MOUTH = (0.470, 0.296)
+    _FB_GOGGLE_L = (0.365, 0.132)
+    _FB_GOGGLE_R = (0.565, 0.128)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -36,26 +42,32 @@ class AssistantOrbWidget(QWidget):
         self._secondary = QColor("#087BFF")
         self._accent_red = QColor("#FF304F")
 
-        clean_path = get_bundle_root() / "ui" / "assets" / "rocket_bust_clean.png"
-        avatar_path = clean_path if clean_path.exists() else (get_bundle_root() / "ui" / "assets" / "rocket_avatar.png")
-        self._avatar_pixmap = QPixmap(str(avatar_path)) if avatar_path.exists() else QPixmap()
+        assets_dir = get_bundle_root() / "ui" / "assets"
+        fb_path = assets_dir / "rocket_fullbody.png"
+        bust_path = assets_dir / "rocket_bust_clean.png"
+        av_path = assets_dir / "rocket_avatar.png"
+
+        self._use_fullbody = fb_path.exists()
+        chosen = fb_path if fb_path.exists() else (bust_path if bust_path.exists() else av_path)
+        self._avatar_pixmap = QPixmap(str(chosen)) if chosen.exists() else QPixmap()
 
         self._stage_cache: QPixmap | None = None
         self._stage_cache_key: tuple[int, int, float, str, str, str] | None = None
 
-        # Tightly feathered facial feature patches (preserving natural eyes, brows, cheeks, jaw)
+        # Feathered face expression patches
         self._jaw_pix: QPixmap | None = None
-        self._jaw_norm_rect: QRectF = QRectF()
+        self._jaw_uv: QRectF = QRectF()
         self._cheek_l_pix: QPixmap | None = None
-        self._cheek_l_rect: QRectF = QRectF()
+        self._cheek_l_uv: QRectF = QRectF()
         self._cheek_r_pix: QPixmap | None = None
-        self._cheek_r_rect: QRectF = QRectF()
+        self._cheek_r_uv: QRectF = QRectF()
         self._brow_l_pix: QPixmap | None = None
-        self._brow_l_rect: QRectF = QRectF()
+        self._brow_l_uv: QRectF = QRectF()
         self._brow_r_pix: QPixmap | None = None
-        self._brow_r_rect: QRectF = QRectF()
+        self._brow_r_uv: QRectF = QRectF()
+        self._sprite_rect: QRectF = QRectF()
 
-        # Real-time phoneme Viseme targets (A/E/I/O/U, teeth, M/B/P lip press, neutral)
+        # Phoneme Viseme animation state
         self._mouth_target = 0.0
         self._mouth_open = 0.0
         self._spread_target = 0.0
@@ -68,7 +80,6 @@ class AssistantOrbWidget(QWidget):
         self._speech_energy = 0.0
         self._last_viseme_at = 0.0
 
-        # Natural blink & micro-expressions
         now_t = time.monotonic()
         self._next_blink_at = now_t + random.uniform(2.8, 5.4)
         self._blink_started_at = 0.0
@@ -78,29 +89,32 @@ class AssistantOrbWidget(QWidget):
         self._gaze_dx = 0.0
         self._gaze_dy = 0.0
 
-        # State animation energy
-        self._light_energy = 0.30
+        self._light_energy = 0.36
         self._exec_burst = 0.0
         self._error_pulse = 0.0
         self._success_pulse = 0.0
         self._quality = "balanced"
 
-        # Floating holographic perimeter particles
+        # Floating glowing ember/hologram particle seeds around Rocket & podium
         self._particle_seeds = [
-            (-0.78, -0.44, 1.9, 0.2, False),
-            (0.80, -0.40, 2.0, 1.3, False),
-            (-0.88, 0.08, 1.7, 2.1, True),
-            (0.90, 0.06, 1.9, 3.0, False),
-            (-0.64, 0.56, 1.8, 0.8, False),
-            (0.62, 0.58, 1.8, 2.6, True),
-            (-0.36, -0.82, 1.6, 1.7, False),
-            (0.38, -0.82, 1.6, 4.1, False),
-            (-0.20, 0.78, 1.7, 3.5, True),
-            (0.24, 0.78, 1.7, 5.0, False),
-            (-0.92, -0.22, 1.5, 1.1, False),
-            (0.92, -0.20, 1.5, 2.4, False),
-            (-0.52, -0.68, 1.7, 2.9, False),
-            (0.54, -0.68, 1.7, 5.5, True),
+            (-0.82, -0.48, 2.1, 0.2, False),
+            (0.84, -0.44, 2.2, 1.3, False),
+            (-0.92, 0.08, 1.9, 2.1, True),
+            (0.94, 0.06, 2.0, 3.0, False),
+            (-0.68, 0.62, 2.0, 0.8, False),
+            (0.66, 0.64, 2.0, 2.6, True),
+            (-0.42, 0.88, 2.2, 1.4, False),
+            (0.45, 0.88, 2.2, 3.9, False),
+            (-0.34, -0.84, 1.8, 1.7, False),
+            (0.36, -0.84, 1.8, 4.1, False),
+            (-0.22, 0.78, 1.9, 3.5, True),
+            (0.24, 0.78, 1.9, 5.0, False),
+            (-0.94, -0.22, 1.6, 1.1, False),
+            (0.94, -0.20, 1.6, 2.4, False),
+            (-0.56, -0.70, 1.8, 2.9, False),
+            (0.58, -0.70, 1.8, 5.5, True),
+            (-0.74, 0.36, 1.7, 0.5, True),
+            (0.76, 0.38, 1.8, 4.7, False),
         ]
 
         self._timer = QTimer(self)
@@ -182,8 +196,6 @@ class AssistantOrbWidget(QWidget):
 
     def _tick(self) -> None:
         now = time.monotonic()
-
-        # 1. Natural eye blink cycle (~3.2 - 6.0s)
         if self._blink_started_at <= 0.0 and now >= self._next_blink_at:
             self._blink_started_at = now
         if self._blink_started_at > 0.0:
@@ -198,15 +210,16 @@ class AssistantOrbWidget(QWidget):
         else:
             self._blink = 0.0
 
-        # 2. Smooth Viseme lip interpolation during Speaking
         if self._state == "Speaking":
             step = 0.20
             if (now - self._last_viseme_at) <= 0.32:
-                mt = self._mouth_target
-                st = self._spread_target
-                tt = self._teeth_target
-                pt = self._pressed_target
-                et = self._speech_energy_target
+                mt, st, tt, pt, et = (
+                    self._mouth_target,
+                    self._spread_target,
+                    self._teeth_target,
+                    self._pressed_target,
+                    self._speech_energy_target,
+                )
             else:
                 mt = 0.14 + 0.62 * abs(math.sin(self._phase * 2.5)) * (0.65 + 0.35 * math.cos(self._phase * 3.8))
                 st = 0.25 * math.sin(self._phase * 1.9)
@@ -218,7 +231,7 @@ class AssistantOrbWidget(QWidget):
             self._teeth += (tt - self._teeth) * 0.68
             self._pressed += (pt - self._pressed) * 0.70
             self._speech_energy += (et - self._speech_energy) * 0.55
-            target_light = 0.68 + 0.32 * self._speech_energy
+            target_light = 0.72 + 0.28 * self._speech_energy
         else:
             self._mouth_open *= 0.55
             self._spread_x *= 0.55
@@ -232,47 +245,41 @@ class AssistantOrbWidget(QWidget):
 
             if self._state == "Listening":
                 step = 0.12 + self._audio_level * 0.08
-                target_light = 0.60 + self._audio_level * 0.40
+                target_light = 0.65 + self._audio_level * 0.35
             elif self._state == "Thinking":
                 step = 0.17
-                target_light = 0.72
+                target_light = 0.78
             elif self._state == "Executing":
                 step = 0.19
-                target_light = 0.88
+                target_light = 0.90
             elif self._state == "Error":
                 step = 0.11
-                target_light = 0.76
+                target_light = 0.78
             elif self._state == "Success":
                 step = 0.14
-                target_light = 0.85
+                target_light = 0.88
             else:
                 step = 0.052
-                target_light = 0.36
+                target_light = 0.44
 
-        # 3. Expressive eyebrow & eye-focus transitions
         if self._state == "Thinking":
-            tgt_bl, tgt_br = -2.2, 0.6
-            tgt_gx, tgt_gy = -1.5, -1.0
+            tgt_bl, tgt_br, tgt_gx, tgt_gy = -2.0, 0.6, -1.4, -0.9
         elif self._state == "Speaking":
-            tgt_bl = -1.2 * max(self._speech_energy, 0.3)
+            tgt_bl = -1.1 * max(self._speech_energy, 0.3)
             tgt_br = -0.7 * max(self._speech_energy, 0.3)
             tgt_gx, tgt_gy = 0.0, 0.0
         elif self._state == "Listening":
-            tgt_bl, tgt_br = -0.9, -0.9
-            tgt_gx, tgt_gy = 0.0, 0.0
+            tgt_bl, tgt_br, tgt_gx, tgt_gy = -0.8, -0.8, 0.0, 0.0
         elif self._state == "Error":
-            tgt_bl, tgt_br = 1.9, 1.9
-            tgt_gx, tgt_gy = 0.0, 0.4
+            tgt_bl, tgt_br, tgt_gx, tgt_gy = 1.8, 1.8, 0.0, 0.4
         else:
-            tgt_bl, tgt_br = 0.0, 0.0
-            tgt_gx, tgt_gy = 0.0, 0.0
+            tgt_bl, tgt_br, tgt_gx, tgt_gy = 0.0, 0.0, 0.0, 0.0
 
         self._brow_l_dy += (tgt_bl - self._brow_l_dy) * 0.25
         self._brow_r_dy += (tgt_br - self._brow_r_dy) * 0.25
         self._gaze_dx += (tgt_gx - self._gaze_dx) * 0.22
         self._gaze_dy += (tgt_gy - self._gaze_dy) * 0.22
 
-        # 4. Lighting energy & burst decay
         self._light_energy += (target_light - self._light_energy) * 0.20
         if self._exec_burst > 0.0:
             self._exec_burst = max(0.0, self._exec_burst - 0.05)
@@ -285,9 +292,10 @@ class AssistantOrbWidget(QWidget):
         self.update()
 
     @staticmethod
-    def _extract_feathered_patch(
+    def _extract_feathered_patch_rect(
         scaled: QPixmap,
-        px_size: int,
+        sw: int,
+        sh: int,
         dpr: float,
         u0: float,
         v0: float,
@@ -295,10 +303,10 @@ class AssistantOrbWidget(QWidget):
         vh: float,
         solid_r: float = 0.55,
     ) -> tuple[QPixmap, QRectF]:
-        x0 = max(0, int(u0 * px_size))
-        y0 = max(0, int(v0 * px_size))
-        pw = max(6, int(uw * px_size))
-        ph = max(6, int(vh * px_size))
+        x0 = max(0, int(u0 * sw))
+        y0 = max(0, int(v0 * sh))
+        pw = max(6, int(uw * sw))
+        ph = max(6, int(vh * sh))
         crop = scaled.copy(x0, y0, pw, ph)
         crop.setDevicePixelRatio(dpr)
 
@@ -324,53 +332,18 @@ class AssistantOrbWidget(QWidget):
         cp.setCompositionMode(QPainter.CompositionMode_DestinationIn)
         cp.drawPixmap(0, 0, mask)
         cp.end()
-
-        norm_rect = QRectF((u0 - 0.5) * 2.0, (v0 - 0.5) * 2.0, uw * 2.0, vh * 2.0)
-        return crop, norm_rect
-
-    @staticmethod
-    def _mask_character_cutout(scaled: QPixmap, px_size: int, dpr: float) -> QPixmap:
-        """Trim outer legacy rings cleanly from rocket_avatar.png leaving pure rimlit Raccoon bust."""
-        cutout = scaled.copy()
-        cutout.setDevicePixelRatio(dpr)
-        mask = QPixmap(cutout.size())
-        mask.setDevicePixelRatio(dpr)
-        mask.fill(Qt.transparent)
-        mp = QPainter(mask)
-        mp.setRenderHint(QPainter.Antialiasing)
-        mp.setPen(Qt.NoPen)
-
-        cx = px_size * 0.50
-        cy = px_size * 0.47
-        rx = px_size * 0.285
-        ry = px_size * 0.255
-        mp.save()
-        mp.translate(cx, cy)
-        mp.scale(1.0, ry / max(1.0, rx))
-        rg = QRadialGradient(QPointF(0.0, 0.0), rx)
-        rg.setColorAt(0.0, QColor(0, 0, 0, 255))
-        rg.setColorAt(0.76, QColor(0, 0, 0, 255))
-        rg.setColorAt(1.0, QColor(0, 0, 0, 0))
-        mp.setBrush(rg)
-        mp.drawEllipse(QPointF(0.0, 0.0), rx, rx)
-        mp.restore()
-        mp.end()
-
-        cp = QPainter(cutout)
-        cp.setCompositionMode(QPainter.CompositionMode_DestinationIn)
-        cp.drawPixmap(0, 0, mask)
-        cp.end()
-        return cutout
+        return crop, QRectF(u0, v0, uw, vh)
 
     def _geometry_metrics(self, w: float, h: float) -> tuple[float, float, float, float]:
         cx = w * 0.50
-        halo_r = min(h * 0.44, w * 0.44, 240.0)
-        cy = min(h * 0.38, h - 165.0)
-        podium_y = max(cy + halo_r * 0.66, h - 58.0)
+        podium_y = max(280.0, h - 42.0)
+        sprite_top = 18.0
+        sprite_h = max(240.0, podium_y - sprite_top + 6.0)
+        halo_r = min(sprite_h * 0.44, w * 0.44, 224.0)
+        cy = max(halo_r + 10.0, sprite_top + halo_r * 0.80)
         return cx, cy, halo_r, podium_y
 
     def _rebuild_stage_cache(self, width: int, height: int, dpr: float) -> None:
-        """Render stationary futuristic cyan/blue HUD rings, tactical suit projection, platform & RACCOON AI banner."""
         pix = QPixmap(max(1, int(round(width * dpr))), max(1, int(round(height * dpr))))
         pix.setDevicePixelRatio(dpr)
         pix.fill(Qt.transparent)
@@ -381,158 +354,187 @@ class AssistantOrbWidget(QWidget):
         w, h = float(width), float(height)
         cx, cy, halo_r, podium_y = self._geometry_metrics(w, h)
 
-        # 1. Deep cyan & neon-blue circular volumetric aura behind HUD
-        aura = QRadialGradient(QPointF(cx, cy), halo_r * 1.25)
-        aura.setColorAt(0.0, QColor(0, 217, 255, 86))
-        aura.setColorAt(0.45, QColor(8, 123, 255, 42))
-        aura.setColorAt(0.85, QColor(2, 12, 28, 18))
-        aura.setColorAt(1.0, QColor(2, 8, 18, 0))
+        # 1. Intense Electric Cyan + Neon Blue Circular HUD Aura Behind Rocket
+        p.save()
+        p.setCompositionMode(QPainter.CompositionMode_Plus)
+        aura = QRadialGradient(QPointF(cx, cy), halo_r * 1.32)
+        aura.setColorAt(0.0, QColor(0, 228, 255, 130))
+        aura.setColorAt(0.45, QColor(8, 123, 255, 68))
+        aura.setColorAt(0.82, QColor(0, 217, 255, 22))
+        aura.setColorAt(1.0, QColor(0, 0, 0, 0))
         p.setPen(Qt.NoPen)
         p.setBrush(aura)
-        p.drawEllipse(QPointF(cx, cy), halo_r * 1.25, halo_r * 1.25)
+        p.drawEllipse(QPointF(cx, cy), halo_r * 1.32, halo_r * 1.32)
 
-        # 2. Concentric Holographic Circular HUD behind Rocket (reference blueprint)
-        p.save()
+        # Thick multi-pass blooming holographic HUD rings (matching bright cyan look in Image 1)
         p.setBrush(Qt.NoBrush)
-        # Outer thin halo ring
-        p.setPen(QPen(QColor(0, 217, 255, 95), 1.4))
-        p.drawEllipse(QPointF(cx, cy), halo_r * 1.00, halo_r * 1.00)
-        # Thick cyan structural ring segments
-        p.setPen(QPen(QColor(0, 217, 255, 200), 6.0, Qt.SolidLine, Qt.FlatCap))
-        r_thick = halo_r * 0.88
+        p.setPen(QPen(QColor(0, 217, 255, 115), 1.6))
+        p.drawEllipse(QPointF(cx, cy), halo_r * 1.01, halo_r * 1.01)
+
+        r_thick = halo_r * 0.89
         rect_t = QRectF(cx - r_thick, cy - r_thick, r_thick * 2, r_thick * 2)
+        # Glow halo pass
+        p.setPen(QPen(QColor(0, 217, 255, 95), 15.0, Qt.SolidLine, Qt.FlatCap))
         for sd, sp in [(42, 62), (124, 58), (208, 42), (-38, 62)]:
             p.drawArc(rect_t, sd * 16, sp * 16)
-        # Inner neon-blue dashed telemetry ring
-        p.setPen(QPen(QColor(8, 123, 255, 165), 2.0, Qt.DashLine))
-        p.drawEllipse(QPointF(cx, cy), halo_r * 0.77, halo_r * 0.77)
+        # Main tube pass
+        p.setPen(QPen(QColor(0, 232, 255, 225), 6.5, Qt.SolidLine, Qt.FlatCap))
+        for sd, sp in [(42, 62), (124, 58), (208, 42), (-38, 62)]:
+            p.drawArc(rect_t, sd * 16, sp * 16)
+        # Hot white core pass
+        p.setPen(QPen(QColor(235, 254, 255, 210), 1.6, Qt.SolidLine, Qt.FlatCap))
+        for sd, sp in [(50, 44), (132, 42), (214, 30), (-28, 44)]:
+            p.drawArc(rect_t, sd * 16, sp * 16)
 
-        # Fine degree tick marks around circle perimeter
-        r_tick_in = halo_r * 0.92
-        r_tick_out = halo_r * 0.97
-        for deg in range(0, 360, 10):
+        p.setPen(QPen(QColor(8, 123, 255, 195), 2.2, Qt.DashLine))
+        p.drawEllipse(QPointF(cx, cy), halo_r * 0.78, halo_r * 0.78)
+
+        # Degree ruler ticks around HUD
+        r_tick_in = halo_r * 0.925
+        r_tick_out = halo_r * 0.98
+        for deg in range(0, 360, 8):
             rad = math.radians(deg)
-            is_cardinal = deg % 45 == 0
-            p.setPen(QPen(QColor(0, 217, 255, 190 if is_cardinal else 90), 1.8 if is_cardinal else 1.0))
+            is_card = deg % 40 == 0
+            p.setPen(QPen(QColor(145, 248, 255, 220 if is_card else 105), 2.0 if is_card else 1.0))
             p.drawLine(
                 QPointF(cx + math.cos(rad) * r_tick_in, cy + math.sin(rad) * r_tick_in),
                 QPointF(cx + math.cos(rad) * r_tick_out, cy + math.sin(rad) * r_tick_out),
             )
 
-        # Reference flanking tactical micro-nodes & callout lines around central HUD circle
-        if self._quality != "low" and w >= 420:
-            # Top-right circular target mini-radar badge
-            mr_cx = cx + halo_r * 1.06
-            mr_cy = cy - halo_r * 0.62
-            p.setPen(QPen(QColor(0, 217, 255, 175), 1.4))
-            p.setBrush(QColor(3, 14, 30, 180))
+        # Flanking micro radar target + safe non-clipped telemetry callout boxes
+        if self._quality != "low" and (w * 0.5 - halo_r) >= 48.0:
+            mr_cx = min(w - 30.0, cx + halo_r * 1.04)
+            mr_cy = cy - halo_r * 0.58
+            p.setPen(QPen(QColor(0, 232, 255, 205), 1.8))
+            p.setBrush(QColor(3, 14, 30, 195))
             p.drawEllipse(QPointF(mr_cx, mr_cy), 22.0, 22.0)
             p.drawEllipse(QPointF(mr_cx, mr_cy), 13.0, 13.0)
             p.drawEllipse(QPointF(mr_cx, mr_cy), 5.0, 5.0)
-            p.drawLine(QPointF(cx + halo_r * 0.85, cy - halo_r * 0.45), QPointF(mr_cx - 18.0, mr_cy + 10.0))
+            p.drawLine(QPointF(cx + halo_r * 0.85, cy - halo_r * 0.42), QPointF(mr_cx - 18.0, mr_cy + 10.0))
 
-            # Left compact callout brackets with subtle tactical labels
-            lx = cx - halo_r * 1.08
-            f_hud = QFont("Consolas", 7, QFont.Bold)
-            p.setFont(f_hud)
-            for bx, by, bw, bh, tag, ty_join in [
-                (lx - 72.0, cy - halo_r * 0.68, 78.0, 26.0, "TAC-HUD // 01", cy - halo_r * 0.40),
-                (lx - 60.0, cy - halo_r * 0.08, 66.0, 22.0, "VIS-SYNC", cy),
-            ]:
-                p.setPen(QPen(QColor(0, 217, 255, 145), 1.2))
-                p.setBrush(QColor(3, 14, 30, 165))
-                p.drawRect(QRectF(bx, by, bw, bh))
-                p.setPen(QColor("#8AE8FF"))
-                p.drawText(QRectF(bx + 4.0, by, bw - 8.0, bh), Qt.AlignVCenter | Qt.AlignLeft, tag)
-                p.setPen(QPen(QColor(0, 217, 255, 135), 1.1))
-                p.drawLine(QPointF(bx + bw, by + bh * 0.5), QPointF(cx - halo_r * 0.85, ty_join))
+            # Place left callouts safely inside [6px .. cx - halo_r * 0.84]
+            max_bx = max(8.0, cx - halo_r * 0.86)
+            box_w = min(74.0, max_bx - 10.0)
+            if box_w >= 46.0:
+                bx = max(8.0, max_bx - box_w - 18.0)
+                f_hud = QFont("Consolas", 7, QFont.Bold)
+                p.setFont(f_hud)
+                for by, bh, tag, ty_join in [
+                    (cy - halo_r * 0.66, 22.0, "TAC-01", cy - halo_r * 0.40),
+                    (cy - halo_r * 0.08, 22.0, "SYNC OK", cy),
+                ]:
+                    p.setPen(QPen(QColor(0, 217, 255, 165), 1.2))
+                    p.setBrush(QColor(3, 14, 30, 185))
+                    p.drawRect(QRectF(bx, by, box_w, bh))
+                    p.setPen(QColor("#A8F2FF"))
+                    p.drawText(QRectF(bx + 4.0, by, box_w - 8.0, bh), Qt.AlignCenter, tag)
+                    p.setPen(QPen(QColor(0, 217, 255, 145), 1.1))
+                    p.drawLine(QPointF(bx + box_w, by + bh * 0.5), QPointF(cx - halo_r * 0.85, ty_join))
         p.restore()
 
-        # 3. Sculpted Volumetric Hologram Beam & Striped Tail Silhouette rising from Platform to Bust
-        beam_top = cy + halo_r * 0.34
-        banner_top_est = podium_y - 76.0
-        if banner_top_est > beam_top:
-            p.save()
-            top_hw = halo_r * 0.44
-            bot_hw = halo_r * 0.25
-            cone = QPolygonF([
-                QPointF(cx - top_hw, beam_top),
-                QPointF(cx + top_hw, beam_top),
-                QPointF(cx + bot_hw, podium_y - 10.0),
-                QPointF(cx - bot_hw, podium_y - 10.0),
-            ])
-            cg = QLinearGradient(cx, beam_top, cx, podium_y)
-            cg.setColorAt(0.0, QColor(0, 217, 255, 0))
-            cg.setColorAt(0.35, QColor(8, 123, 255, 36))
-            cg.setColorAt(0.75, QColor(0, 217, 255, 88))
-            cg.setColorAt(1.0, QColor(220, 252, 255, 140))
-            p.setPen(Qt.NoPen)
-            p.setBrush(cg)
-            p.drawPolygon(cone)
-            for frac in (-0.75, -0.45, -0.15, 0.15, 0.45, 0.75):
-                p.setPen(QPen(QColor(0, 217, 255, 72) if frac >= 0 else QColor(255, 48, 79, 52), 1.0))
-                p.drawLine(QPointF(cx + frac * top_hw, beam_top + 8.0), QPointF(cx + frac * bot_hw, podium_y - 12.0))
-            p.restore()
+        # 2. 3D Metallic Futuristic Circular Command Platform / Podium Beneath Rocket's Boots
+        plat_rx = min(w * 0.42, halo_r * 1.26)
+        plat_ry = min(38.0, halo_r * 0.165)
 
-        # 4. Crisp Rocket Raccoon Portrait & Goggles (cleanly feathered silhouette centered cleanly above platform)
-        if not self._avatar_pixmap.isNull():
-            img_r = halo_r * 1.10
-            px_size = max(16, int(round(img_r * 2.0 * dpr)))
-            scaled = self._avatar_pixmap.scaled(px_size, px_size, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-            scaled.setDevicePixelRatio(dpr)
+        # Solid brushed metallic 3D tier drum under platform
+        tier_h = 22.0
+        tier_rect = QRectF(cx - plat_rx, podium_y - plat_ry, plat_rx * 2.0, plat_ry * 2.0 + tier_h)
+        drum_grad = QLinearGradient(cx - plat_rx, podium_y, cx + plat_rx, podium_y)
+        drum_grad.setColorAt(0.0, QColor("#040D1C"))
+        drum_grad.setColorAt(0.25, QColor("#10294A"))
+        drum_grad.setColorAt(0.50, QColor("#1E4C7A"))
+        drum_grad.setColorAt(0.75, QColor("#10294A"))
+        drum_grad.setColorAt(1.0, QColor("#040D1C"))
+        p.setPen(QPen(QColor("#00D9FF"), 1.6))
+        p.setBrush(drum_grad)
+        p.drawRoundedRect(
+            QRectF(cx - plat_rx * 0.96, podium_y - 2.0, plat_rx * 1.92, tier_h),
+            plat_rx * 0.35,
+            10.0,
+        )
 
-            # Extract facial patches normalized around cy_face (shifted subtly to align chest cleanly with hologram beam)
-            cy_face = cy + halo_r * 0.04
-            self._jaw_pix, self._jaw_norm_rect = self._extract_feathered_patch(
-                scaled, px_size, dpr, 0.432, 0.625, 0.130, 0.062, solid_r=0.52
-            )
-            self._cheek_l_pix, self._cheek_l_rect = self._extract_feathered_patch(
-                scaled, px_size, dpr, 0.415, 0.585, 0.055, 0.045, solid_r=0.45
-            )
-            self._cheek_r_pix, self._cheek_r_rect = self._extract_feathered_patch(
-                scaled, px_size, dpr, 0.530, 0.585, 0.055, 0.045, solid_r=0.45
-            )
-            self._brow_l_pix, self._brow_l_rect = self._extract_feathered_patch(
-                scaled, px_size, dpr, 0.395, 0.485, 0.062, 0.032, solid_r=0.50
-            )
-            self._brow_r_pix, self._brow_r_rect = self._extract_feathered_patch(
-                scaled, px_size, dpr, 0.548, 0.480, 0.064, 0.032, solid_r=0.50
-            )
+        # Glowing segmented side louvers around metallic drum
+        p.setPen(QPen(QColor("#00F0FF"), 2.2))
+        for frac in (-0.80, -0.62, -0.44, -0.26, 0.26, 0.44, 0.62, 0.80):
+            lx = cx + frac * plat_rx * 0.90
+            p.drawLine(QPointF(lx, podium_y + 4.0), QPointF(lx, podium_y + tier_h - 6.0))
 
-            target_rect = QRectF(cx - img_r, cy_face - img_r, img_r * 2.0, img_r * 2.0)
-            p.drawPixmap(target_rect, scaled, QRectF(scaled.rect()))
+        # Top holographic metallic disc surface where boots plant
+        top_g = QRadialGradient(QPointF(cx, podium_y), plat_rx)
+        top_g.setColorAt(0.0, QColor(145, 248, 255, 225))
+        top_g.setColorAt(0.45, QColor(8, 123, 255, 165))
+        top_g.setColorAt(0.85, QColor(4, 24, 52, 235))
+        top_g.setColorAt(1.0, QColor(2, 10, 24, 245))
+        p.setPen(QPen(QColor("#5EEFFF"), 2.4))
+        p.setBrush(top_g)
+        p.drawEllipse(QPointF(cx, podium_y), plat_rx, plat_ry)
 
-        # 5. Glowing Circular Futuristic Holographic Platform / Podium Beneath Rocket
+        # Additive concentric neon plasma rings on platform top
         p.save()
         p.setCompositionMode(QPainter.CompositionMode_Plus)
-        plat_rx = min(w * 0.36, halo_r * 1.18)
-        plat_ry = min(38.0, halo_r * 0.17)
-        for scale, lw, col in [
-            (1.00, 2.2, QColor(0, 217, 255, 195)),
-            (0.84, 3.0, QColor(8, 123, 255, 220)),
-            (0.68, 2.0, QColor(0, 240, 255, 235)),
-            (0.46, 1.8, QColor(255, 48, 79, 175)),
+        p.setBrush(Qt.NoBrush)
+        for sc, lw, col in [
+            (1.02, 4.5, QColor(0, 217, 255, 120)),
+            (0.84, 2.6, QColor(180, 252, 255, 210)),
+            (0.64, 2.0, QColor(0, 217, 255, 220)),
+            (0.42, 1.8, QColor(255, 48, 79, 175)),
         ]:
-            p.setBrush(Qt.NoBrush)
             p.setPen(QPen(col, lw))
-            p.drawEllipse(QPointF(cx, podium_y), plat_rx * scale, plat_ry * scale)
-
-        # Bright hologram platform emitter core
-        core_g = QRadialGradient(QPointF(cx, podium_y), plat_rx * 0.65)
-        core_g.setColorAt(0.0, QColor(235, 254, 255, 210))
-        core_g.setColorAt(0.32, QColor(0, 217, 255, 165))
-        core_g.setColorAt(0.75, QColor(8, 123, 255, 55))
-        core_g.setColorAt(1.0, QColor(0, 217, 255, 0))
-        p.setPen(Qt.NoPen)
-        p.setBrush(core_g)
-        p.drawEllipse(QPointF(cx, podium_y), plat_rx * 0.85, plat_ry * 0.95)
+            p.drawEllipse(QPointF(cx, podium_y), plat_rx * sc, plat_ry * sc)
         p.restore()
 
-        # 6. Bold Chamfered Holographic Banner: RACCOON AI / YOUR AI ASSISTANT
-        banner_w = min(340.0, w * 0.72)
-        banner_h = 62.0
-        banner_top = podium_y - banner_h - 14.0
-        cham = 16.0
+        # 3. Full-Body Tactical Rocket Character Standing Directly on Platform
+        if not self._avatar_pixmap.isNull():
+            if self._use_fullbody:
+                sprite_top = 18.0
+                target_h = max(220.0, (podium_y + 10.0) - sprite_top)
+                target_w = target_h * (self._avatar_pixmap.width() / max(1.0, float(self._avatar_pixmap.height())))
+                sw = max(16, int(round(target_w * dpr)))
+                sh = max(16, int(round(target_h * dpr)))
+                scaled = self._avatar_pixmap.scaled(sw, sh, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+                scaled.setDevicePixelRatio(dpr)
+
+                sx0 = cx - target_w * 0.50
+                sy0 = sprite_top
+                self._sprite_rect = QRectF(sx0, sy0, target_w, target_h)
+
+                # Extract facial patches using exact measured coordinates on full-body sprite
+                self._jaw_pix, self._jaw_uv = self._extract_feathered_patch_rect(
+                    scaled, sw, sh, dpr, 0.415, 0.295, 0.115, 0.032, solid_r=0.52
+                )
+                self._cheek_l_pix, self._cheek_l_uv = self._extract_feathered_patch_rect(
+                    scaled, sw, sh, dpr, 0.388, 0.264, 0.052, 0.028, solid_r=0.45
+                )
+                self._cheek_r_pix, self._cheek_r_uv = self._extract_feathered_patch_rect(
+                    scaled, sw, sh, dpr, 0.510, 0.264, 0.052, 0.028, solid_r=0.45
+                )
+                self._brow_l_pix, self._brow_l_uv = self._extract_feathered_patch_rect(
+                    scaled, sw, sh, dpr, 0.358, 0.198, 0.064, 0.022, solid_r=0.50
+                )
+                self._brow_r_pix, self._brow_r_uv = self._extract_feathered_patch_rect(
+                    scaled, sw, sh, dpr, 0.522, 0.196, 0.064, 0.022, solid_r=0.50
+                )
+                p.drawPixmap(self._sprite_rect, scaled, QRectF(scaled.rect()))
+            else:
+                img_r = halo_r * 1.10
+                px_size = max(16, int(round(img_r * 2.0 * dpr)))
+                scaled = self._avatar_pixmap.scaled(px_size, px_size, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+                scaled.setDevicePixelRatio(dpr)
+                target_rect = QRectF(cx - img_r, cy - img_r, img_r * 2.0, img_r * 2.0)
+                self._sprite_rect = target_rect
+                p.drawPixmap(target_rect, scaled, QRectF(scaled.rect()))
+
+        # 4. Iconic Wide Chamfered Holographic Shield Banner aligned cleanly over shins above boots
+        if self._use_fullbody and not self._sprite_rect.isNull():
+            sr = self._sprite_rect
+            banner_top = sr.y() + sr.height() * 0.742
+            banner_h = max(62.0, sr.height() * 0.172)
+            banner_w = min(410.0, max(340.0, sr.width() * 1.15), w * 0.86)
+        else:
+            banner_w = min(380.0, w * 0.82)
+            banner_h = 72.0
+            banner_top = podium_y - banner_h - 16.0
+        cham = 22.0
         banner_poly = QPolygonF([
             QPointF(cx - banner_w * 0.5 + cham, banner_top),
             QPointF(cx + banner_w * 0.5 - cham, banner_top),
@@ -542,44 +544,35 @@ class AssistantOrbWidget(QWidget):
             QPointF(cx - banner_w * 0.5, banner_top + banner_h * 0.5),
         ])
         b_bg = QLinearGradient(cx, banner_top, cx, banner_top + banner_h)
-        b_bg.setColorAt(0.0, QColor(5, 22, 48, 225))
-        b_bg.setColorAt(0.5, QColor(3, 14, 34, 232))
-        b_bg.setColorAt(1.0, QColor(4, 20, 44, 225))
+        b_bg.setColorAt(0.0, QColor(4, 22, 50, 232))
+        b_bg.setColorAt(0.5, QColor(2, 13, 32, 238))
+        b_bg.setColorAt(1.0, QColor(4, 22, 48, 232))
         p.setBrush(b_bg)
-        p.setPen(QPen(QColor(0, 217, 255, 90), 5.0))
+        p.setPen(QPen(QColor(0, 228, 255, 110), 8.0))
         p.drawPolygon(banner_poly)
-        p.setPen(QPen(QColor("#00D9FF"), 1.8))
+        p.setPen(QPen(QColor("#00E5FF"), 2.4))
+        p.drawPolygon(banner_poly)
+        p.setPen(QPen(QColor("#E8FCFF"), 1.0))
         p.drawPolygon(banner_poly)
 
-        # Red accent corner ticks on RACCOON AI bezel
-        p.setPen(QPen(QColor("#FF304F"), 2.0))
-        p.drawLine(
-            QPointF(cx - banner_w * 0.36, banner_top + 2.0),
-            QPointF(cx - banner_w * 0.18, banner_top + 2.0),
-        )
-        p.drawLine(
-            QPointF(cx + banner_w * 0.18, banner_top + banner_h - 2.0),
-            QPointF(cx + banner_w * 0.36, banner_top + banner_h - 2.0),
-        )
-
-        # Title: RACCOON AI
-        p.setPen(QColor("#F4FAFF"))
-        f_title = QFont("Segoe UI", 21, QFont.Black)
-        f_title.setLetterSpacing(QFont.AbsoluteSpacing, 2.2)
+        # Title: RACCOON AI (centered vertically inside banner shield)
+        p.setPen(QColor("#FFFFFF"))
+        f_title = QFont("Segoe UI", 22, QFont.Black)
+        f_title.setLetterSpacing(QFont.AbsoluteSpacing, 2.4)
         p.setFont(f_title)
-        p.drawText(QRectF(cx - banner_w * 0.46, banner_top + 5.0, banner_w * 0.92, 32.0), Qt.AlignCenter, "RACCOON AI")
+        title_y = banner_top + max(6.0, (banner_h - 56.0) * 0.42)
+        p.drawText(QRectF(cx - banner_w * 0.46, title_y, banner_w * 0.92, 34.0), Qt.AlignCenter, "RACCOON AI")
 
-        # Subtitle flanking lines + YOUR AI ASSISTANT
-        sub_y = banner_top + 45.0
-        p.setPen(QPen(QColor(0, 217, 255, 165), 1.2))
-        p.drawLine(QPointF(cx - banner_w * 0.38, sub_y), QPointF(cx - banner_w * 0.23, sub_y))
-        p.drawLine(QPointF(cx + banner_w * 0.23, sub_y), QPointF(cx + banner_w * 0.38, sub_y))
+        sub_y = title_y + 42.0
+        p.setPen(QPen(QColor(0, 228, 255, 195), 1.4))
+        p.drawLine(QPointF(cx - banner_w * 0.36, sub_y), QPointF(cx - banner_w * 0.22, sub_y))
+        p.drawLine(QPointF(cx + banner_w * 0.22, sub_y), QPointF(cx + banner_w * 0.36, sub_y))
 
-        p.setPen(QColor("#98EEFF"))
+        p.setPen(QColor("#BCEFFF"))
         f_sub = QFont("Segoe UI", 9, QFont.Bold)
-        f_sub.setLetterSpacing(QFont.AbsoluteSpacing, 2.4)
+        f_sub.setLetterSpacing(QFont.AbsoluteSpacing, 2.6)
         p.setFont(f_sub)
-        p.drawText(QRectF(cx - banner_w * 0.44, banner_top + 36.0, banner_w * 0.88, 18.0), Qt.AlignCenter, "YOUR AI ASSISTANT")
+        p.drawText(QRectF(cx - banner_w * 0.44, sub_y - 9.0, banner_w * 0.88, 18.0), Qt.AlignCenter, "YOUR AI ASSISTANT")
 
         p.end()
         self._stage_cache = pix
@@ -608,7 +601,8 @@ class AssistantOrbWidget(QWidget):
             p.drawPixmap(0, 0, self._stage_cache)
 
         self._paint_state_lighting(p, cx, cy, halo_r, podium_y, w)
-        self._paint_face_expressions(p, cx, cy + halo_r * 0.04, halo_r * 1.10)
+        if self._use_fullbody and not self._sprite_rect.isNull():
+            self._paint_face_expressions(p, self._sprite_rect)
 
     def _paint_state_lighting(
         self,
@@ -619,126 +613,110 @@ class AssistantOrbWidget(QWidget):
         podium_y: float,
         w: float,
     ) -> None:
-        """Render state-reactive rotating holographic arcs, energy waves & subtle particles."""
+        """Render state-reactive rotating arcs, platform aura waves & drifting embers."""
         p.save()
         p.setCompositionMode(QPainter.CompositionMode_Plus)
         pulse = 0.5 + 0.5 * math.sin(self._phase * 1.8)
         le = self._light_energy
 
         p.setBrush(Qt.NoBrush)
-        deg_cw = int((self._phase * (42.0 if self._state in ("Thinking", "Executing") else 22.0)) % 360.0)
-        deg_ccw = int((-self._phase * (48.0 if self._state in ("Thinking", "Executing") else 26.0)) % 360.0)
+        deg_cw = int((self._phase * (44.0 if self._state in ("Thinking", "Executing") else 24.0)) % 360.0)
+        deg_ccw = int((-self._phase * (50.0 if self._state in ("Thinking", "Executing") else 28.0)) % 360.0)
 
         if self._state == "Error":
-            cyan_a, red_a = 65, int(170 + 80 * pulse)
+            cyan_a, red_a = 68, int(180 + 75 * pulse)
         elif self._state == "Listening":
-            cyan_a, red_a = int(150 + 95 * max(pulse, self._audio_level)), 48
+            cyan_a, red_a = int(170 + 80 * max(pulse, self._audio_level)), 48
         elif self._state == "Speaking":
-            cyan_a = int(145 + 100 * max(self._speech_energy, self._mouth_open))
-            red_a = int(80 + 95 * self._speech_energy)
+            cyan_a = int(155 + 95 * max(self._speech_energy, self._mouth_open))
+            red_a = int(95 + 100 * self._speech_energy)
         elif self._state in ("Thinking", "Executing", "Success"):
-            cyan_a, red_a = int(160 + 90 * pulse), int(75 + 65 * (1.0 - pulse))
+            cyan_a, red_a = int(170 + 80 * pulse), int(80 + 60 * (1.0 - pulse))
         else:
-            cyan_a, red_a = int(105 + 45 * pulse), 42
+            cyan_a, red_a = int(125 + 45 * pulse), 48
 
         for r_mult, start_d, span_d, col, pw in [
-            (0.91, deg_cw, 58, QColor(0, 217, 255, cyan_a), 2.8),
-            (0.91, (deg_cw + 180) % 360, 58, QColor(8, 123, 255, cyan_a), 2.6),
-            (0.98, deg_ccw, 40, QColor(0, 240, 255, int(cyan_a * 0.78)), 1.8),
-            (0.98, (deg_ccw + 180) % 360, 34, QColor(255, 48, 79, red_a), 2.0),
+            (0.92, deg_cw, 62, QColor(0, 232, 255, cyan_a), 3.2),
+            (0.92, (deg_cw + 180) % 360, 62, QColor(8, 138, 255, cyan_a), 2.8),
+            (0.99, deg_ccw, 42, QColor(145, 250, 255, int(cyan_a * 0.85)), 2.0),
+            (0.99, (deg_ccw + 180) % 360, 36, QColor(255, 48, 79, red_a), 2.2),
         ]:
             rr = halo_r * r_mult
             p.setPen(QPen(col, pw, Qt.SolidLine, Qt.RoundCap))
             p.drawArc(QRectF(cx - rr, cy - rr, rr * 2, rr * 2), start_d * 16, span_d * 16)
 
-        # Listening expanding cyan energy ripple / Executing flash / Error warning ring / Success confirmation wave
         if self._state == "Listening":
             prog = (self._phase * 0.25) % 1.0
             wr = halo_r * (0.86 + 0.16 * prog)
-            wa = int((1.0 - prog) * (105 + 115 * max(0.35, self._audio_level)))
-            p.setPen(QPen(QColor(0, 217, 255, wa), 2.4))
+            wa = int((1.0 - prog) * (115 + 115 * max(0.35, self._audio_level)))
+            p.setPen(QPen(QColor(0, 229, 255, wa), 2.6))
             p.drawEllipse(QPointF(cx, cy), wr, wr)
         elif self._exec_burst > 0.02:
             wr = halo_r * (0.86 + 0.20 * (1.0 - self._exec_burst))
             wa = int(self._exec_burst * 220)
-            p.setPen(QPen(QColor(0, 240, 255, wa), 3.2))
+            p.setPen(QPen(QColor(0, 240, 255, wa), 3.4))
             p.drawEllipse(QPointF(cx, cy), wr, wr)
         elif self._success_pulse > 0.02:
             wr = halo_r * (0.88 + 0.16 * (1.0 - self._success_pulse))
-            wa = int(self._success_pulse * 210)
-            p.setPen(QPen(QColor(0, 245, 196, wa), 2.8))
+            wa = int(self._success_pulse * 215)
+            p.setPen(QPen(QColor(0, 245, 196, wa), 3.0))
             p.drawEllipse(QPointF(cx, cy), wr, wr)
         elif self._state == "Error" or self._error_pulse > 0.05:
-            ea = int(max(0.45 if self._state == "Error" else 0.0, self._error_pulse) * 195)
-            p.setPen(QPen(QColor(255, 48, 79, ea), 3.0))
+            ea = int(max(0.45 if self._state == "Error" else 0.0, self._error_pulse) * 205)
+            p.setPen(QPen(QColor(255, 48, 79, ea), 3.2))
             p.drawEllipse(QPointF(cx, cy), halo_r * 0.94, halo_r * 0.94)
 
-        # Podium audio-reactive neon ring during Speaking / Listening
         if self._state in ("Speaking", "Listening") and self._quality != "low":
-            plat_rx = min(w * 0.36, halo_r * 1.18)
-            plat_ry = min(38.0, halo_r * 0.17)
+            plat_rx = min(w * 0.42, halo_r * 1.26)
+            plat_ry = min(38.0, halo_r * 0.165)
             react = max(self._audio_level, self._speech_energy, self._mouth_open)
-            p.setPen(QPen(QColor(0, 235, 255, int(75 + 140 * react)), 2.2))
+            p.setPen(QPen(QColor(0, 240, 255, int(85 + 145 * react)), 2.6))
             p.drawEllipse(QPointF(cx, podium_y), plat_rx * (0.92 + 0.08 * react), plat_ry * (0.92 + 0.08 * react))
 
-        # Floating holographic particles
         p.setPen(Qt.NoPen)
-        p_limit = 4 if self._quality == "low" else (9 if self._quality == "balanced" else len(self._particle_seeds))
+        p_limit = 5 if self._quality == "low" else (12 if self._quality == "balanced" else len(self._particle_seeds))
         for sx_f, sy_f, sr, seed, is_red in self._particle_seeds[:p_limit]:
             rise = ((self._phase * 0.045 + seed * 0.17) % 0.16) - 0.08
-            sway = math.sin(self._phase * 0.65 + seed) * 4.0
+            sway = math.sin(self._phase * 0.65 + seed) * 4.5
             px = cx + sx_f * halo_r + sway
             py = cy + (sy_f - rise) * halo_r
             twinkle = 0.55 + 0.45 * math.sin(self._phase * 1.4 + seed)
-            base_c = QColor(255, 48, 79, int(170 * twinkle * le + 35)) if is_red else QColor(0, 217, 255, int(195 * twinkle * le + 55))
+            base_c = QColor(255, 48, 79, int(180 * twinkle * le + 45)) if is_red else QColor(0, 228, 255, int(210 * twinkle * le + 60))
             p.setBrush(base_c)
-            p.drawEllipse(QPointF(px, py), sr * 1.8, sr * 1.8)
-            p.setBrush(QColor(255, 255, 255, int(175 * twinkle)))
-            p.drawEllipse(QPointF(px, py), sr * 0.72, sr * 0.72)
-
+            p.drawEllipse(QPointF(px, py), sr * 1.9, sr * 1.9)
+            p.setBrush(QColor(255, 255, 255, int(195 * twinkle)))
+            p.drawEllipse(QPointF(px, py), sr * 0.78, sr * 0.78)
         p.restore()
 
-    def _paint_face_expressions(self, p: QPainter, cx: float, cy: float, halo_r: float) -> None:
-        """Render realistic eye blinks, gaze focus glints, brow motion, cheeks & phoneme mouth shapes."""
-        for brow_pix, brow_rect, dy in [
-            (self._brow_l_pix, self._brow_l_rect, self._brow_l_dy),
-            (self._brow_r_pix, self._brow_r_rect, self._brow_r_dy),
+    def _paint_face_expressions(self, p: QPainter, sr: QRectF) -> None:
+        """Overlay natural blinking, gaze glints, brow motion, cheeks & Viseme lip-sync onto full-body sprite."""
+        sw, sh = sr.width(), sr.height()
+        sx0, sy0 = sr.x(), sr.y()
+
+        def _uv_rect(uv: QRectF, dx: float = 0.0, dy: float = 0.0) -> QRectF:
+            return QRectF(sx0 + uv.x() * sw + dx, sy0 + uv.y() * sh + dy, uv.width() * sw, uv.height() * sh)
+
+        for brow_pix, brow_uv, dy in [
+            (self._brow_l_pix, self._brow_l_uv, self._brow_l_dy),
+            (self._brow_r_pix, self._brow_r_uv, self._brow_r_dy),
         ]:
             if brow_pix is not None and abs(dy) > 0.15:
-                br = QRectF(
-                    cx + brow_rect.x() * halo_r,
-                    cy + brow_rect.y() * halo_r + dy,
-                    brow_rect.width() * halo_r,
-                    brow_rect.height() * halo_r,
-                )
-                p.drawPixmap(br, brow_pix, QRectF(brow_pix.rect()))
+                p.drawPixmap(_uv_rect(brow_uv, 0.0, dy), brow_pix, QRectF(brow_pix.rect()))
 
-        cheek_dx = self._spread_x * 1.6
-        cheek_dy = -self._mouth_open * 1.2 - max(0.0, self._spread_x) * 1.1
+        cheek_dx = self._spread_x * 1.4
+        cheek_dy = -self._mouth_open * 1.0 - max(0.0, self._spread_x) * 0.9
         if abs(cheek_dx) > 0.15 or abs(cheek_dy) > 0.15:
             if self._cheek_l_pix is not None:
-                clr = QRectF(
-                    cx + self._cheek_l_rect.x() * halo_r - cheek_dx,
-                    cy + self._cheek_l_rect.y() * halo_r + cheek_dy,
-                    self._cheek_l_rect.width() * halo_r,
-                    self._cheek_l_rect.height() * halo_r,
-                )
-                p.drawPixmap(clr, self._cheek_l_pix, QRectF(self._cheek_l_pix.rect()))
+                p.drawPixmap(_uv_rect(self._cheek_l_uv, -cheek_dx, cheek_dy), self._cheek_l_pix, QRectF(self._cheek_l_pix.rect()))
             if self._cheek_r_pix is not None:
-                crr = QRectF(
-                    cx + self._cheek_r_rect.x() * halo_r + cheek_dx,
-                    cy + self._cheek_r_rect.y() * halo_r + cheek_dy,
-                    self._cheek_r_rect.width() * halo_r,
-                    self._cheek_r_rect.height() * halo_r,
-                )
-                p.drawPixmap(crr, self._cheek_r_pix, QRectF(self._cheek_r_pix.rect()))
+                p.drawPixmap(_uv_rect(self._cheek_r_uv, cheek_dx, cheek_dy), self._cheek_r_pix, QRectF(self._cheek_r_pix.rect()))
 
         eye_centers = [
-            (cx + (0.433 - 0.5) * 2.0 * halo_r, cy + (0.536 - 0.5) * 2.0 * halo_r),
-            (cx + (0.577 - 0.5) * 2.0 * halo_r, cy + (0.534 - 0.5) * 2.0 * halo_r),
+            (sx0 + self._FB_EYE_L[0] * sw, sy0 + self._FB_EYE_L[1] * sh),
+            (sx0 + self._FB_EYE_R[0] * sw, sy0 + self._FB_EYE_R[1] * sh),
         ]
-        eye_rx = halo_r * 0.036
-        eye_ry = halo_r * 0.024
+        eye_rx = sw * 0.028
+        eye_ry = sw * 0.018
 
         if self._blink > 0.04:
             p.setPen(Qt.NoPen)
@@ -748,52 +726,34 @@ class AssistantOrbWidget(QWidget):
                 p.setBrush(lid_col)
                 p.drawEllipse(QPointF(ex, ey - eye_ry * 0.2), eye_rx * 1.15, max(1.5, lid_h))
                 p.setPen(QPen(QColor(35, 48, 68, int(190 * self._blink)), 1.2))
-                p.drawArc(
-                    QRectF(ex - eye_rx, ey - eye_ry * 0.4, eye_rx * 2.0, max(2.0, lid_h * 1.2)),
-                    180 * 16,
-                    180 * 16,
-                )
+                p.drawArc(QRectF(ex - eye_rx, ey - eye_ry * 0.4, eye_rx * 2.0, max(2.0, lid_h * 1.2)), 180 * 16, 180 * 16)
                 p.setPen(Qt.NoPen)
         else:
-            glint_alpha = 150 if self._state in ("Listening", "Speaking", "Thinking") else 78
+            glint_alpha = 155 if self._state in ("Listening", "Speaking", "Thinking") else 82
             p.setPen(Qt.NoPen)
             for ex, ey in eye_centers:
                 gx = ex + self._gaze_dx
                 gy = ey + self._gaze_dy
-                p.setBrush(QColor(255, 48, 79, int(glint_alpha * 0.60)))
-                p.drawEllipse(QPointF(gx, gy), halo_r * 0.011, halo_r * 0.011)
+                p.setBrush(QColor(255, 48, 79, int(glint_alpha * 0.65)))
+                p.drawEllipse(QPointF(gx, gy), sw * 0.009, sw * 0.009)
                 p.setBrush(QColor(255, 235, 240, glint_alpha))
-                p.drawEllipse(QPointF(gx - halo_r * 0.004, gy - halo_r * 0.004), halo_r * 0.0045, halo_r * 0.0045)
+                p.drawEllipse(QPointF(gx - sw * 0.003, gy - sw * 0.003), sw * 0.0035, sw * 0.0035)
 
-        if self._quality != "low":
-            p.save()
-            p.setCompositionMode(QPainter.CompositionMode_Plus)
-            goggle_a = int(38 + 44 * self._light_energy)
-            for gx_n, gy_n, col in [
-                (0.422, 0.392, QColor(0, 217, 255, goggle_a)),
-                (0.576, 0.390, QColor(0, 217, 255, goggle_a)),
-            ]:
-                gx = cx + (gx_n - 0.5) * 2.0 * halo_r
-                gy = cy + (gy_n - 0.5) * 2.0 * halo_r
-                p.setPen(QPen(col, 1.5, Qt.SolidLine, Qt.RoundCap))
-                p.drawLine(QPointF(gx - halo_r * 0.030, gy + halo_r * 0.012), QPointF(gx + halo_r * 0.018, gy - halo_r * 0.016))
-            p.restore()
-
-        mx = cx - 0.008 * halo_r
-        my = cy + 0.256 * halo_r
+        mx = sx0 + self._FB_MOUTH[0] * sw
+        my = sy0 + self._FB_MOUTH[1] * sh
         open_y = self._mouth_open
         spread = self._spread_x
         teeth = self._teeth
         pressed = self._pressed
 
         if pressed > 0.20 and open_y < 0.14:
-            p.setPen(QPen(QColor(8, 3, 6, int(195 * pressed)), 2.4, Qt.SolidLine, Qt.RoundCap))
-            hw = halo_r * (0.042 * (1.0 + 0.12 * spread))
-            p.drawLine(QPointF(mx - hw, my + 1.0), QPointF(mx + hw, my + 1.0))
+            p.setPen(QPen(QColor(8, 3, 6, int(195 * pressed)), 2.2, Qt.SolidLine, Qt.RoundCap))
+            hw = sw * (0.035 * (1.0 + 0.12 * spread))
+            p.drawLine(QPointF(mx - hw, my + 0.8), QPointF(mx + hw, my + 0.8))
         elif open_y > 0.02:
-            jaw_drop = open_y * halo_r * 0.046
-            cav_rx = halo_r * max(0.024, 0.042 * (1.0 + 0.34 * spread))
-            cav_ry = max(1.8, jaw_drop * 0.72)
+            jaw_drop = open_y * sh * 0.022
+            cav_rx = sw * max(0.020, 0.036 * (1.0 + 0.34 * spread))
+            cav_ry = max(1.6, jaw_drop * 0.72)
 
             p.setPen(Qt.NoPen)
             p.setBrush(QColor(16, 4, 8, 248))
@@ -801,26 +761,16 @@ class AssistantOrbWidget(QWidget):
 
             if teeth > 0.24 and open_y > 0.12:
                 tooth_w = cav_rx * 1.25
-                tooth_h = max(1.5, min(cav_ry * 0.55, halo_r * 0.012 * teeth))
+                tooth_h = max(1.4, min(cav_ry * 0.55, sh * 0.006 * teeth))
                 p.setBrush(QColor(235, 245, 255, int(205 * min(1.0, teeth))))
-                p.drawRoundedRect(
-                    QRectF(mx - tooth_w * 0.5, my + jaw_drop * 0.06, tooth_w, tooth_h),
-                    2.0,
-                    2.0,
-                )
+                p.drawRoundedRect(QRectF(mx - tooth_w * 0.5, my + jaw_drop * 0.06, tooth_w, tooth_h), 1.8, 1.8)
 
             if open_y > 0.32:
                 p.setBrush(QColor(168, 44, 66, int(115 * open_y)))
                 p.drawEllipse(QPointF(mx, my + jaw_drop * 0.58), cav_rx * 0.55, cav_ry * 0.38)
 
             if self._jaw_pix is not None:
-                jr = QRectF(
-                    cx + self._jaw_norm_rect.x() * halo_r,
-                    cy + self._jaw_norm_rect.y() * halo_r + jaw_drop,
-                    self._jaw_norm_rect.width() * halo_r,
-                    self._jaw_norm_rect.height() * halo_r,
-                )
-                p.drawPixmap(jr, self._jaw_pix, QRectF(self._jaw_pix.rect()))
+                p.drawPixmap(_uv_rect(self._jaw_uv, 0.0, jaw_drop), self._jaw_pix, QRectF(self._jaw_pix.rect()))
 
 
 RocketHologramStage = AssistantOrbWidget
