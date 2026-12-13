@@ -99,27 +99,32 @@ class HolographicDesktopStage(QWidget):
             hollow = (i % 3 != 0)
             self._bubbles.append((math.cos(ang) * dist, math.sin(ang) * dist, r, rng.uniform(0.0, 6.28), hollow))
 
-        # Saturn-style nested concentric orbital ring bands (rendered in 3D back-behind + front-over Rocket passes)
-        arc_rng = random.Random(31415)
+        # 18 Saturn-style nested concentric orbital ring bands across multiple tilts (3D back-behind + front-over Rocket)
         # (tilt_deg, rx_fac, aspect_ry, spin_dps, is_full_rim, seg_n, seg_span, stroke_w, alpha_base)
         self._saturn_rings: list[tuple[float, float, float, float, bool, int, int, float, int]] = [
-            # Primary Saturn ring disk (tilted -16 deg, inner -> gap -> outer rims)
-            (-16.0, 0.78, 0.25, 18.0, True, 1, 360, 1.3, 130),
-            (-16.0, 0.84, 0.25, -24.0, False, 3, 68, 2.2, 220),
-            (-16.0, 0.91, 0.25, 30.0, True, 1, 360, 1.8, 175),
-            (-16.0, 0.96, 0.25, -36.0, False, 4, 48, 2.4, 235),
-            # Cassini-like spacing -> outer Saturn rim cluster
-            (-16.0, 1.04, 0.25, 22.0, True, 1, 360, 1.5, 165),
-            (-16.0, 1.10, 0.25, -28.0, False, 3, 62, 2.5, 225),
-            (-16.0, 1.16, 0.25, 16.0, True, 1, 360, 1.2, 125),
-            # Secondary diagonal Saturn ring band (tilted +16 deg)
-            (16.0, 0.86, 0.23, -32.0, False, 3, 64, 2.1, 205),
-            (16.0, 0.94, 0.23, 26.0, True, 1, 360, 1.4, 145),
-            (16.0, 1.02, 0.23, -20.0, False, 2, 95, 2.0, 195),
-        ]
-        # Subtle outer circular halo sparks
-        self._energy_arcs: list[tuple[float, float, float]] = [
-            (0.98, 40.0 + i * 90.0, 16.0 if i % 2 == 0 else -18.0) for i in range(4)
+            # Primary Saturn ring disk (tilted -16 deg, inner -> Cassini gap -> outer rims)
+            (-16.0, 0.72, 0.25, 18.0, True, 1, 360, 1.2, 125),
+            (-16.0, 0.78, 0.25, -24.0, False, 3, 68, 2.2, 220),
+            (-16.0, 0.85, 0.25, 30.0, True, 1, 360, 1.7, 175),
+            (-16.0, 0.91, 0.25, -36.0, False, 4, 48, 2.4, 235),
+            (-16.0, 0.99, 0.25, 22.0, True, 1, 360, 1.5, 165),
+            (-16.0, 1.06, 0.25, -28.0, False, 3, 62, 2.5, 225),
+            (-16.0, 1.13, 0.25, 16.0, True, 1, 360, 1.2, 130),
+            # Secondary diagonal Saturn ring cluster (tilted +16 deg)
+            (16.0, 0.80, 0.23, -32.0, False, 3, 64, 2.1, 205),
+            (16.0, 0.88, 0.23, 26.0, True, 1, 360, 1.4, 155),
+            (16.0, 0.96, 0.23, -20.0, False, 2, 95, 2.0, 195),
+            (16.0, 1.05, 0.23, 28.0, True, 1, 360, 1.3, 140),
+            # Upper-diagonal Saturn ring cluster (tilted -38 deg)
+            (-38.0, 0.82, 0.22, 34.0, False, 3, 58, 2.0, 195),
+            (-38.0, 0.92, 0.22, -22.0, True, 1, 360, 1.3, 145),
+            (-38.0, 1.02, 0.22, 26.0, False, 4, 46, 1.9, 190),
+            # Counter-diagonal Saturn ring cluster (tilted +38 deg)
+            (38.0, 0.84, 0.22, -30.0, False, 3, 60, 1.9, 190),
+            (38.0, 0.95, 0.22, 20.0, True, 1, 360, 1.3, 140),
+            # Horizontal equatorial Saturn halo rim (0 deg)
+            (0.0, 0.88, 0.20, 24.0, False, 3, 64, 1.8, 175),
+            (0.0, 1.00, 0.20, -18.0, True, 1, 360, 1.2, 135),
         ]
 
         self._timer = QTimer(self)
@@ -299,7 +304,7 @@ class HolographicDesktopStage(QWidget):
         half_min, half_max = (0.0, 180.0) if pass_half == "back" else (180.0, 360.0)
         # Back half sits slightly softer in depth; front half glows brightest across Rocket's torso
         depth_mult = 0.62 if pass_half == "back" else 1.0
-        ring_limit = 5 if self._quality == "low" else (8 if self._quality == "balanced" else len(self._saturn_rings))
+        ring_limit = 8 if self._quality == "low" else (14 if self._quality == "balanced" else len(self._saturn_rings))
 
         for tilt_deg, rx_f, aspect_ry, spin, is_full, seg_n, seg_span, sw, ab in self._saturn_rings[:ring_limit]:
             rx = min(ring_r * rx_f, max_r)
