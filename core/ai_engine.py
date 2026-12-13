@@ -51,6 +51,7 @@ class AIEngine:
         self.memory = memory
         self.conversation = conversation
         self.personality = personality
+        self.personality.set_memory_store(self.memory)
         self.tools = tools
         self.vision_service = vision_service
         self.reasoning = ReasoningEngine(self.memory, self.tools)
@@ -772,11 +773,13 @@ class AIEngine:
             ctx_parts.append(f"Previous search query: {c.previous_search_query}")
 
         vision_active = bool(self.vision_service and self.vision_service.is_active)
+        user_mood = self.personality.detect_user_mood(user_text)
         system_prompt = self.personality.build_system_prompt(
             memories_summary=self.memory.format_memories_for_prompt(),
             allowed_dirs=self.config.settings.allowed_directories,
             extra_context="; ".join(ctx_parts),
             vision_active=vision_active,
+            user_mood=user_mood,
         )
 
         messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
@@ -1678,10 +1681,26 @@ class AIEngine:
         if win_resp is not None:
             return win_resp
 
-        # Quick natural status banter (instant zero-latency when not in Roast mode)
-        if low_clean in ("how are you", "how are you doing", "how's it going") and not self.personality.roast_mode:
+        # Quick natural status & personality banter (instant zero-latency)
+        mood = self.personality.detect_user_mood(low_clean)
+        if mood == "gratitude":
             return AIResponse(
-                text="Still smarter than most of the computers around here. What do you need, boss?",
+                text=self.personality.format_conversational_reply("gratitude", low_clean),
+                online=online,
+            )
+        if mood == "roast_request":
+            return AIResponse(
+                text=self.personality.format_conversational_reply("roast_request", low_clean),
+                online=online,
+            )
+        if low_clean in ("how are you", "how are you doing", "how's it going"):
+            return AIResponse(
+                text=self.personality.format_conversational_reply("how_are_you", low_clean),
+                online=online,
+            )
+        if low_clean in ("i'm bored", "im bored", "i am bored"):
+            return AIResponse(
+                text=self.personality.format_conversational_reply("bored", low_clean),
                 online=online,
             )
 

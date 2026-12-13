@@ -7,6 +7,7 @@ import re
 import threading
 import time
 from typing import Any, Callable
+from xml.sax.saxutils import escape as _xml_escape
 
 
 # Windows SAPI SPVISEMES (0..21) -> (open_y, spread_x, teeth, pressed, vocal_energy)
@@ -45,6 +46,37 @@ def clean_text_for_speech(text: str) -> str:
     s = re.sub(r"[*_#>]+", "", s)
     s = re.sub(r"\s+", " ", s).strip()
     return s
+
+
+def build_expressive_sapi_xml(text: str) -> str:
+    """Wrap speech in lightweight SAPI 5 XML prosody for natural pauses, emphasis, and varied rhythm."""
+    cleaned = clean_text_for_speech(text)
+    if not cleaned:
+        return ""
+    esc = _xml_escape(cleaned)
+    # Natural dramatic pauses on em-dashes and ellipses
+    esc = re.sub(r"\s*—\s*", '<silence msec="140"/> ', esc)
+    esc = re.sub(r"\.{3,}", '<silence msec="180"/>', esc)
+    # Emphasize ALL-CAPS punch words (2-12 chars like THAT, DONE, RAM, ZERO)
+    esc = re.sub(r"\b([A-Z]{2,12})\b", r"<emph>\1</emph>", esc)
+
+    # Emotional tone adjustment: excited/dramatic (!), sarcastic/questioning (?), or punchy normal
+    pitch_shift = 0
+    rate_shift = 0
+    if "!" in cleaned and "?" in cleaned:
+        pitch_shift = 2
+        rate_shift = 1
+    elif "!" in cleaned:
+        pitch_shift = 1
+        rate_shift = 1
+    elif "?" in cleaned:
+        pitch_shift = 2
+        rate_shift = 0
+    elif any(w in cleaned.lower() for w in ("fantastic", "brilliant", "obviously", "seriously", "genius")):
+        pitch_shift = -1
+        rate_shift = 0
+
+    return f'<pitch absmiddle="{pitch_shift}"><rate absspeed="{rate_shift}">{esc}</rate></pitch>'
 
 
 class TextToSpeechEngine:
@@ -208,6 +240,7 @@ class TextToSpeechEngine:
 
         SVSFlagsAsync = 1
         SVSFPurgeBeforeSpeak = 2
+        SVSFIsXML = 8
 
         try:
             while not self._stop_event.is_set():
@@ -280,7 +313,15 @@ class TextToSpeechEngine:
                         if gen != self._speak_generation:
                             continue
                         self._emit_speaking(True)
-                        voice.Speak(str(speech_text), SVSFlagsAsync | SVSFPurgeBeforeSpeak)
+                        sapi_xml = build_expressive_sapi_xml(str(speech_text))
+                        try:
+                            if sapi_xml:
+                                voice.Speak(sapi_xml, SVSFlagsAsync | SVSFPurgeBeforeSpeak | SVSFIsXML)
+                            else:
+                                voice.Speak(str(speech_text), SVSFlagsAsync | SVSFPurgeBeforeSpeak)
+                        except Exception:
+                            # Fallback to plain text if voice token rejects XML tags
+                            voice.Speak(str(speech_text), SVSFlagsAsync | SVSFPurgeBeforeSpeak)
                         time.sleep(0.05)
                     except Exception:
                         self._emit_speaking(False)

@@ -1218,6 +1218,34 @@ class RocketCoreAndToolsTest(unittest.TestCase):
 
         self.config.set_api_key("", provider="openai")
 
+    def test_advanced_personality_roasting_mood_and_voice_prosody(self) -> None:
+        from voice.text_to_speech import build_expressive_sapi_xml
+
+        # 1. Anti-repetition on consecutive roasts
+        seen_roasts = {self.personality.format_conversational_reply("roast_request") for _ in range(5)}
+        self.assertGreaterEqual(len(seen_roasts), 4)
+
+        # 2. Mood detection switches to supportive/serious mode when stressed or serious
+        self.assertEqual(self.personality.detect_user_mood("I'm exhausted and having a rough day"), "tired_or_frustrated")
+        serious_prompt = self.personality.build_system_prompt(user_mood="tired_or_frustrated")
+        self.assertIn("SERIOUS / SUPPORTIVE MODE", serious_prompt)
+
+        # 3. Expressive SAPI XML prosody (pauses, emphasis, safe XML escaping)
+        xml_out = build_expressive_sapi_xml("Seriously? You interrupted me for THAT—and 1 < 2!")
+        self.assertIn('<silence msec="140"/>', xml_out)
+        self.assertIn("<emph>THAT</emph>", xml_out)
+        self.assertIn("1 &lt; 2!", xml_out)
+
+        # 4. Natural conversational banter without triggering web_search
+        for msg in ("thank you", "I'm bored", "roast me", "how are you"):
+            r = self.ai.process_message(msg)
+            self.assertTrue(len(r.text.strip()) > 10)
+            self.assertNotIn("web_search", r.used_tools)
+
+        # 5. Personality memory persistence
+        self.personality.record_running_joke("User hoards 47 Chrome tabs daily")
+        self.assertIn("47 Chrome tabs", self.personality.get_personality_context())
+
 
 if __name__ == "__main__":
     unittest.main()

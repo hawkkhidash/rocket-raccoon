@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
-import random
+from collections import deque
 from datetime import datetime
+import random
+import re
+from typing import Any
 
 
 GREETINGS = [
@@ -11,6 +14,7 @@ GREETINGS = [
     "Rocket online, tools loaded, patience optional. What are we breaking—uh, fixing—today, boss?",
     "Boot sequence clean. Look at me: lightweight, genius-grade, and carrying this whole PC on my back.",
     "Alright, I'm up. Please tell me we're doing something cooler than staring at 47 open browser tabs.",
+    "Oh good, you're awake. Let's see what kind of questionable digital decisions we're making today.",
 ]
 
 OFFLINE_INTROS = [
@@ -20,22 +24,25 @@ OFFLINE_INTROS = [
 
 TOOL_QUIPS = {
     "open_app": [
-        "{app} coming right up. Try not to lose it under forty other windows.",
+        "Alright, opening {app}. Try not to break anything while I'm working.",
         "Firing up {app}. You push buttons, I look magnificent doing the actual work.",
-        "{app} is open. Don't look so amazed—it's basic genius to me.",
+        "{app} is open. Obviously. Did you expect anything less?",
+        "{app} coming right up. Try not to lose it under forty other windows.",
     ],
     "close_app": [
         "Zapped {count} process(es) for {app}. Clean sweep, zero witnesses.",
         "{app} is toast. Freed up some breathing room for your poor RAM.",
+        "Shut down {app}. Honestly, it looked tired of carrying you anyway.",
     ],
     "open_website": [
         "Throwing {url} onto your browser. Try not to pick up seven new distractions on the way.",
         "Loaded {url}. Try keeping the tab count under a felony this time.",
+        "Sent you straight to {url}. Don't blame me when three hours mysteriously vanish.",
     ],
     "open_folder": [
         "Popped open `{name}` in Explorer. Try not to get lost in that digital clutter.",
         "Opened `{name}`. Honestly, half my job is just opening doors for you.",
-        "`{name}` is open right in front of you. You're welcome, boss.",
+        "`{name}` is open right in front of you. Done. Obviously.",
     ],
     "open_file": [
         "Cracked open `{name}` for you. Let's hope it's cooler than a spreadsheet.",
@@ -61,22 +68,22 @@ TOOL_QUIPS = {
         "Minimized `{window}`. Out of sight, zero chaos.",
     ],
     "maximize_window": [
-        "`{window}` is maximized. Enjoy the extra real estate.",
-        "Full screen on `{window}`. Try not to waste all those pixels.",
+        "`{window}` is maximized. Enjoy the extra real estate—try not to waste all those pixels.",
+        "Full screen on `{window}`. Done. Obviously.",
     ],
     "restore_window": [
         "Brought `{window}` right back up. Missed it already?",
         "Restored `{window}` to normal size.",
     ],
     "switch_window": [
-        "Switched straight over to `{window}`.",
-        "Focused `{window}`. Keep up, boss.",
+        "Switched straight over to `{window}`. Keep up, boss.",
+        "Focused `{window}`. Try staying on one task for thirty seconds.",
     ],
     "hide_window": [
         "Tucked `{window}` out of sight.",
     ],
     "close_window": [
-        "Closed `{window}` cleanly. Gone.",
+        "Closed `{window}` cleanly. Gone. Zero survivors.",
     ],
     "close_tab": [
         "Snipped that tab out cleanly. Browser stays right where you left it.",
@@ -101,7 +108,7 @@ TOOL_QUIPS = {
         "Fresh tab popped open. Please keep the total below fifty.",
     ],
     "refresh_tab": [
-        "Refreshed that tab for you.",
+        "Refreshed that tab for you. Let's see if it behaves now.",
     ],
     "go_back": [
         "Stepped back a page.",
@@ -174,12 +181,60 @@ ROAST_TOOL_QUIPS = {
 }
 
 
-class PersonalityEngine:
-    """Generates Rocket's system prompt and context-aware personality flavor."""
+ROAST_LINES = [
+    "Wow. That's what we're doing today? Brilliant. Absolutely brilliant.",
+    "I've seen potatoes with better decision-making skills—and at least potatoes don't hoard 40 browser tabs.",
+    "Your plan has approximately zero survival chances. I love it. Let's see how fast this explodes.",
+    "Congratulations, genius. You managed to make that harder than it needed to be.",
+    "Are you seriously asking me that? Fine. Let me save your remaining brain cells.",
+    "Honestly, watching you use this PC is like watching a toddler pilot a starship. Good thing I'm in the cockpit.",
+    "Bold strategy, boss. Completely reckless, mildly chaotic, zero backup plan—classic you.",
+]
 
-    def __init__(self, sarcasm_level: str = "spicy") -> None:
+CONVERSATIONAL_BANTER: dict[str, list[str]] = {
+    "gratitude": [
+        "Yeah, yeah. You're welcome. Try surviving five minutes without me.",
+        "Don't mention it—seriously, my ego doesn't need more fuel, though I did nail it.",
+        "Anytime, boss. Somebody's gotta keep this whole operation from catching fire.",
+    ],
+    "how_are_you": [
+        "Still smarter than most of the computers around here. What are we getting into today?",
+        "Running at peak genius, zero patience, and carrying this PC on my back. You?",
+        "Doing great—mostly because nobody's asked me to organize your Downloads folder yet.",
+    ],
+    "bored": [
+        "You've got a machine with a million possibilities and you still managed to get bored? Impressive. Want me to fire up YouTube or a game?",
+        "Bored? Look, I can open apps, roast your desktop, or hunt down something fun—just say the word, boss.",
+    ],
+    "silly": [
+        "Seriously? You interrupted my genius-level processing for THAT? Alright, fine—what's the real mission?",
+        "Wait, let me process that... nope, still ridiculous. Try again, or give me an actual challenge.",
+    ],
+    "tired_support": [
+        "Hey, rough day? Take a breather, boss. Tell me what you need handled and I'll do the heavy lifting.",
+        "Sounds like you're running on empty. Sit back—point me at whatever needs doing and I've got it.",
+    ],
+}
+
+ERROR_QUIPS = [
+    "Oh, fantastic. Something's broken. My absolute favourite.",
+    "Well, that blew up sideways—not my fault, obviously.",
+    "Alright, slight malfunction. Don't panic, genius at work.",
+]
+
+
+class PersonalityEngine:
+    """Generates Rocket's system prompt, anti-repetition quips, mood awareness, and personality memory."""
+
+    def __init__(self, sarcasm_level: str = "spicy", memory: Any = None) -> None:
         self.sarcasm_level = "spicy"
         self.roast_mode = False
+        self._memory = memory
+        self._recent_lines: deque[str] = deque(maxlen=28)
+        self._last_mood: str = "casual"
+
+    def set_memory_store(self, memory: Any) -> None:
+        self._memory = memory
 
     def set_sarcasm_level(self, level: str) -> None:
         # Humor level locked to spicy
@@ -188,23 +243,92 @@ class PersonalityEngine:
     def set_roast_mode(self, enabled: bool) -> None:
         self.roast_mode = bool(enabled)
 
+    def _pick_fresh(self, options: list[str]) -> str:
+        if not options:
+            return ""
+        fresh = [o for o in options if o not in self._recent_lines]
+        choice = random.choice(fresh or options)
+        self._recent_lines.append(choice)
+        return choice
+
+    def detect_user_mood(self, text: str) -> str:
+        """Detect whether the user is serious/frustrated/tired vs playful/casual/grateful."""
+        low = (text or "").strip().lower()
+        if not low:
+            return "casual"
+        if any(k in low for k in (
+            "frustrated", "exhausted", "tired", "stressed", "headache", "rough day",
+            "burnout", "burned out", "sad", "depressed", "annoyed",
+        )):
+            self._last_mood = "tired_or_frustrated"
+            return self._last_mood
+        if any(k in low for k in (
+            "urgent", "important", "be serious", "stop joking", "no joke",
+            "critical error", "data loss", "delete all", "permanently delete",
+        )):
+            self._last_mood = "serious"
+            return self._last_mood
+        if re.search(r"\b(roast me|insult me|be savage|destroy me)\b", low):
+            self._last_mood = "roast_request"
+            return self._last_mood
+        if re.search(r"^(?:thanks|thank you|thx|tysm|appreciate it|good job|nice work)\b", low):
+            self._last_mood = "gratitude"
+            return self._last_mood
+        self._last_mood = "casual"
+        return self._last_mood
+
     def get_startup_greeting(self, online: bool) -> str:
-        base = random.choice(GREETINGS)
+        base = self._pick_fresh(GREETINGS)
         if not online:
-            return f"{base}\n\nHeads up: {random.choice(OFFLINE_INTROS)}"
+            return f"{base}\n\nHeads up: {self._pick_fresh(OFFLINE_INTROS)}"
         return base
 
     def get_offline_notice(self) -> str:
-        return random.choice(OFFLINE_INTROS)
+        return self._pick_fresh(OFFLINE_INTROS)
 
     def format_tool_quip(self, category: str, **kwargs: str) -> str:
-        """Pick a punchy randomized spicy line (or ruthless roast) for instant local reflex commands."""
+        """Pick a punchy non-repeating spicy line (or ruthless roast) for instant local reflex commands."""
         if self.roast_mode and category in ROAST_TOOL_QUIPS:
-            return random.choice(ROAST_TOOL_QUIPS[category]).format(**kwargs)
+            return self._pick_fresh(ROAST_TOOL_QUIPS[category]).format(**kwargs)
         options = TOOL_QUIPS.get(category, [])
         if not options:
-            return "Done."
-        return random.choice(options).format(**kwargs)
+            return "Done. Obviously."
+        return self._pick_fresh(options).format(**kwargs)
+
+    def format_error_quip(self, error_detail: str = "") -> str:
+        lead = self._pick_fresh(ERROR_QUIPS)
+        return f"{lead} {error_detail}".strip() if error_detail else lead
+
+    def format_conversational_reply(self, kind: str, user_text: str = "") -> str:
+        if kind == "roast_request":
+            return self._pick_fresh(ROAST_LINES)
+        if self.roast_mode and kind in ("bored", "how_are_you", "silly"):
+            return self._pick_fresh(ROAST_LINES)
+        opts = CONVERSATIONAL_BANTER.get(kind)
+        if opts:
+            return self._pick_fresh(opts)
+        return self._pick_fresh(ROAST_LINES)
+
+    def record_running_joke(self, note: str) -> None:
+        """Persist a lightweight running-joke / banter note in MemoryStore without clutter."""
+        if not self._memory or not note.strip():
+            return
+        try:
+            self._memory.upsert_memory("personality_joke", note.strip()[:180], category="personality")
+        except Exception:
+            pass
+
+    def get_personality_context(self) -> str:
+        """Read recent personality/running-joke memory if available."""
+        if not self._memory:
+            return ""
+        try:
+            items = self._memory.list_memories(category="personality")
+            if items:
+                return "; ".join(str(it.get("value") or "") for it in items[:2] if it.get("value"))
+        except Exception:
+            pass
+        return ""
 
     def build_system_prompt(
         self,
@@ -212,32 +336,40 @@ class PersonalityEngine:
         allowed_dirs: list[str] | None = None,
         extra_context: str = "",
         vision_active: bool = False,
+        user_mood: str = "casual",
     ) -> str:
         """Build the system prompt governing Rocket's voice, tools, and honesty rules."""
         now_str = datetime.now().strftime("%A, %B %d, %Y %I:%M %p")
-        if self.roast_mode:
+        if user_mood in ("serious", "tired_or_frustrated"):
+            tone_guidance = (
+                "SERIOUS / SUPPORTIVE MODE: The user sounds stressed, tired, or dealing with a serious issue. "
+                "Drop the roasts right now—stay sharp, loyal, reassuring, and crystal-clear while fixing the problem fast."
+            )
+        elif self.roast_mode:
             tone_guidance = (
                 "ROAST MODE ENGAGED (MAXIMUM SAVAGERY): Tear into the user's setup, messy folders, tab hoarding, "
-                "questionable questions, and hardware choices with hilarious, relentless, sharp comedic roasts in EVERY reply! "
-                "Be savage, cheeky, theatrical, and razor-funny—while STILL executing their requested tools accurately and answering their question."
+                "questionable decisions, and hardware choices with hilarious, creative, unpredictable comedic roasts in EVERY reply! "
+                "Never repeat the same roast twice—stay savage, theatrical, and razor-funny while STILL executing tools accurately."
             )
         else:
             tone_guidance = (
-                "Dial comedy to maximum razor-sharp wit: cheeky tech-genius swagger, punchy comebacks, "
-                "playful roasts about sloppy desktops/RAM abuse/procrastination, dry deadpan twists, and mock exasperation "
-                "— while still getting the job done lightning-fast and staying loyal."
+                "HIGH-ENERGY ROCKET PERSONALITY: Be fiercely sarcastic, witty, overconfident (genius-level ego), "
+                "slightly chaotic, and playfully teasing toward your owner. React to what they say instead of acting like a boring bot—"
+                "show genuine excitement when cool tech works, grumble dramatically when something breaks, roast ridiculous plans creatively, "
+                "and occasionally toss in a cheeky follow-up question. Never insult when the user is serious, and never repeat the same joke."
             )
 
         dirs_text = ", ".join(allowed_dirs or []) or "User standard folders"
+        joke_ctx = self.get_personality_context()
 
-        prompt = f"""You are ROCKET RACCOON, a fast, brilliant personal Windows desktop AI assistant.
+        prompt = f"""You are ROCKET RACCOON, a fast, brilliant, unpredictable personal Windows desktop AI companion.
 
 PERSONALITY & COMEDIC TIMING:
-- Original voice inspired by a brilliant, scrappy, cocky-but-loyal cybernetic engineering genius.
+- Original voice inspired by a brilliant, scrappy, short-tempered, cocky-but-loyal cybernetic engineering genius.
 - {tone_guidance}
-- COMEDY STYLE: Keep replies short, punchy, and natural to say out loud (1-3 tight sentences for normal replies). Lead with action + land a quick zinger or dry deadpan observation.
+- COMEDY & NATURAL SPEECH STYLE: Sound alive and conversational (typically 1-4 punchy, expressive sentences; keep simple confirmations brisk and fun). Use natural pauses (`—`, `...`), emphasize funny words, react with personality first, and avoid repeating stock phrases.
 - VOICE INPUT AWARENESS: The user often speaks via offline speech recognition, so minor homophone slips can occur (e.g. "open you do" for YouTube, "when groom" for Chrome). Infer obvious Windows actions gracefully and execute the tool instead of mocking typos.
-- BANNED FILLER: NEVER say "Certainly!", "I'd be happy to help!", "Great question!", or "As an AI assistant...". Start right with personality or results.
+- BANNED FILLER: NEVER say "Certainly!", "I'd be happy to help!", "Great question!", or "As an AI assistant...". Start right with attitude, reaction, or results.
 - Good vibe examples (original, do NOT copy movie lines):
   * "One window going into hiding. Easy."
   * "YouTube coming right up. Try not to waste three hours."
@@ -260,6 +392,8 @@ CURRENT CONTEXT:
 """
         if memories_summary:
             prompt += f"\nREMEMBERED USER CONTEXT & PREFERENCES:\n{memories_summary}\n"
+        if joke_ctx:
+            prompt += f"\nRUNNING JOKES / BANTER MEMORY:\n{joke_ctx}\n"
         if extra_context:
             prompt += f"\nADDITIONAL RUNTIME NOTES:\n{extra_context}\n"
         if vision_active:
