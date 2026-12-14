@@ -360,13 +360,12 @@ class HolographicDesktopStage(QWidget):
         # 1. BACK HALF of Saturn Rings (passing behind Rocket's back)
         self._paint_saturn_pass(p, cx, saturn_cy, ring_r, max_r, le, t_anim, "back")
 
-        # 2. Centered Floating Full-Body Cyan Hologram Rocket (layered 2D rig + levitation float)
+        # 2. Centered Floating Full-Body Cyan Hologram Rocket (single centralized RocketCharacterRig)
         if not self._avatar_pixmap.isNull():
-            float_dy = math.sin(self._phase * 0.75) * 2.4
             target_h = max(210.0, ring_r * 1.66)
             target_w = target_h * (self._avatar_pixmap.width() / max(1.0, float(self._avatar_pixmap.height())))
             sx0 = cx - target_w * 0.50
-            sy0 = cy - target_h * 0.49 + float_dy
+            sy0 = cy - target_h * 0.49
             self._sprite_rect = QRectF(sx0, sy0, target_w, target_h)
             self.rig.paint_character(p, self._sprite_rect, self._avatar_pixmap, dpr)
 

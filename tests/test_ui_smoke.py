@@ -336,9 +336,11 @@ class RocketUISmokeTest(unittest.TestCase):
                     self.assertGreater(widget.rig.tongue, 0.40)
 
             # Laughing animation: eye squint + jaw bursts + render cleanly
+            import time as _tm
             widget.set_emotion("laughing")
             widget.rig.last_viseme_at = 0.0
-            for _ in range(8):
+            for _ in range(10):
+                widget.rig._step_tick_prev = _tm.monotonic() - 0.03
                 widget._tick()
             self.assertGreater(widget.rig.squint, 0.25)
             self.assertGreater(widget.rig.mouth_open, 0.25)
@@ -371,16 +373,22 @@ class RocketUISmokeTest(unittest.TestCase):
         for widget in (AssistantOrbWidget(), HolographicDesktopStage()):
             widget.resize(440, 440)
             rig = widget.rig
-            self.assertEqual(rig.behavior, "resting")
-            self.assertGreaterEqual(rig._behavior_duration, 15.0)
+            self.assertEqual(rig.behavior, "REST")
+            self.assertGreaterEqual(rig._behavior_duration, 20.0)
 
             # Non-repeating behavior selection
-            rig._last_behavior = "walk_circle"
+            rig._last_behavior = "CIRCULAR_WALK"
             picks = {rig._pick_next_behavior() for _ in range(12)}
-            self.assertNotIn("walk_circle", picks)
+            self.assertNotIn("CIRCULAR_WALK", picks)
 
-            # Exercise walk_left & walk_circle: bounded within stage and steps feet
-            for bname in ("walk_left", "walk_circle", "stretch", "look_around"):
+            # Natural contoured blinking (slow asymmetric blink)
+            rig.trigger_blink("slow")
+            rig.blink_started_at = _t.monotonic() - 0.12
+            widget._tick()
+            self.assertGreater(rig.blink_l, 0.25)
+
+            # Exercise WALK_LEFT & CIRCULAR_WALK: bounded within stage and steps feet
+            for bname in ("WALK_LEFT", "CIRCULAR_WALK", "IDLE", "LOOK_AROUND"):
                 rig.trigger_behavior(bname, duration=2.0)
                 rig._behavior_started_at = _t.monotonic() - 0.50
                 for _ in range(10):
@@ -388,16 +396,16 @@ class RocketUISmokeTest(unittest.TestCase):
                     widget._tick()
                 self.assertLessEqual(abs(rig.walk_x), 0.10)
                 self.assertLessEqual(abs(rig.walk_y), 0.03)
-                if bname in ("walk_left", "walk_circle"):
+                if bname in ("WALK_LEFT", "CIRCULAR_WALK"):
                     self.assertGreater(rig.walk_blend, 0.05)
 
-            # Speaking overrides wandering and returns toward center without breaking lip-sync
+            # Priority 1 (Speaking) smoothly overrides wandering via RETURN_TO_POSITION -> REST without breaking lip-sync
             widget.set_state("Speaking")
             rig.set_named_viseme("AA")
             for _ in range(12):
                 rig._step_tick_prev = _t.monotonic() - 0.03
                 widget._tick()
-            self.assertEqual(rig.behavior, "resting")
+            self.assertIn(rig.behavior, ("RETURN_TO_POSITION", "REST"))
             self.assertGreater(rig.mouth_open, 0.70)
             self.assertFalse(widget.grab().isNull())
             widget.close()

@@ -549,12 +549,12 @@ class BrowserController:
                 for t in tabs:
                     registry.append(
                         {
-                            "tab_id": t["tab_id"],
-                            "index": t["index"],
-                            "title": t["name"],
-                            "url": active_url if t["selected"] else "",
+                            "tab_id": t.get("tab_id") or f"uia:{hwnd}:{t.get('index', 1)}",
+                            "index": t.get("index", 1),
+                            "title": t.get("name", ""),
+                            "url": active_url if t.get("selected") else "",
                             "window_id": hwnd,
-                            "active": bool(t["selected"]),
+                            "active": bool(t.get("selected")),
                             "browser": self._browser_label(win),
                             "source": "uia",
                         }
