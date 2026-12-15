@@ -167,6 +167,10 @@ class TextToSpeechEngine:
         self._rate = 1
         self._volume = 90
         self._voice_id = ""
+        self._provider = "sapi"  # "sapi" | "elevenlabs"
+        self._elevenlabs_api_key = ""
+        self._elevenlabs_voice_id = "JBFqnCBsd6RMkjVDRZzb"
+        self._elevenlabs_model_id = "eleven_multilingual_v2"
         self._on_speaking_changed: Callable[[bool], None] | None = None
         self._on_mouth_updated: Callable[[float, float], None] | None = None
         self._on_viseme_updated: Callable[[float, float, float, float, float], None] | None = None
@@ -184,7 +188,11 @@ class TextToSpeechEngine:
 
     @property
     def is_available(self) -> bool:
-        return self._available
+        return self._available or (self._provider == "elevenlabs" and bool(self._elevenlabs_api_key))
+
+    @property
+    def provider(self) -> str:
+        return self._provider
 
     @property
     def is_speaking(self) -> bool:
@@ -216,18 +224,35 @@ class TextToSpeechEngine:
     def list_voices(self) -> list[dict[str, str]]:
         return list(self._voices_cache)
 
-    def configure(self, rate: int | None = None, volume: int | None = None, voice_id: str | None = None) -> None:
+    def configure(
+        self,
+        rate: int | None = None,
+        volume: int | None = None,
+        voice_id: str | None = None,
+        provider: str | None = None,
+        elevenlabs_api_key: str | None = None,
+        elevenlabs_voice_id: str | None = None,
+        elevenlabs_model_id: str | None = None,
+    ) -> None:
         if rate is not None:
             self._rate = max(-10, min(10, int(rate)))
         if volume is not None:
             self._volume = max(0, min(100, int(volume)))
         if voice_id is not None:
             self._voice_id = voice_id
+        if provider is not None:
+            self._provider = provider if provider in ("sapi", "elevenlabs") else "sapi"
+        if elevenlabs_api_key is not None:
+            self._elevenlabs_api_key = elevenlabs_api_key.strip()
+        if elevenlabs_voice_id is not None:
+            self._elevenlabs_voice_id = elevenlabs_voice_id.strip() or self._elevenlabs_voice_id
+        if elevenlabs_model_id is not None:
+            self._elevenlabs_model_id = elevenlabs_model_id.strip() or self._elevenlabs_model_id
         self._queue.put(("configure", None))
 
     def speak(self, text: str) -> None:
         cleaned = clean_text_for_speech(text)
-        if not cleaned or not self._available:
+        if not cleaned or not self.is_available:
             return
         # Replace any pending queued speech so responses stay snappy
         self.stop()
@@ -288,6 +313,69 @@ class TextToSpeechEngine:
                 except Exception:
                     pass
 
+    def _speak_elevenlabs(self, gen: int, speech_text: str) -> bool:
+        """Synthesize and play speech via ElevenLabs with RMS + phoneme lip-sync. Returns True if handled."""
+        from voice.elevenlabs_tts import (
+            play_mp3_blocking,
+            play_pcm_blocking,
+            synthesize_elevenlabs_audio,
+        )
+
+        if gen != self._speak_generation or not self._elevenlabs_api_key:
+            return False
+
+        res = synthesize_elevenlabs_audio(
+            api_key=self._elevenlabs_api_key,
+            voice_id=self._elevenlabs_voice_id,
+            model_id=self._elevenlabs_model_id,
+            text=speech_text,
+            rate=self._rate,
+        )
+        if not res.get("ok") or gen != self._speak_generation:
+            return False
+
+        timeline = build_phoneme_timeline(speech_text)
+        idx_box = [0]
+
+        def _sync_mouth(elapsed_s: float, rms: float | None = None) -> None:
+            while idx_box[0] + 1 < len(timeline) and timeline[idx_box[0] + 1][0] <= elapsed_s:
+                idx_box[0] += 1
+            oy, sx, th, pr, en = timeline[idx_box[0]][1] if timeline else (0.3, 0.0, 0.2, 0.0, 0.5)
+            if rms is not None:
+                oy = max(0.0, min(1.0, (oy * 0.45) + (rms * 0.85)))
+                en = max(en, rms)
+                if rms < 0.04:
+                    oy *= 0.2
+            self._emit_mouth(oy, en, sx, th, pr)
+
+        self._emit_emotion(classify_speech_emotion(speech_text))
+        self._emit_speaking(True)
+        try:
+            fmt = res.get("format")
+            audio_bytes = res["audio"]
+            if fmt == "pcm_22050":
+                play_pcm_blocking(
+                    audio_bytes,
+                    sample_rate=int(res.get("sample_rate") or 22050),
+                    volume=self._volume,
+                    is_cancelled=lambda: gen != self._speak_generation or self._stop_event.is_set(),
+                    on_chunk=lambda t_s, rms: _sync_mouth(t_s, rms),
+                )
+            else:
+                play_mp3_blocking(
+                    audio_bytes,
+                    volume=self._volume,
+                    is_cancelled=lambda: gen != self._speak_generation or self._stop_event.is_set(),
+                    on_tick=lambda t_s: _sync_mouth(t_s, None),
+                )
+            return True
+        except Exception:
+            return False
+        finally:
+            self._emit_mouth(0.0, 0.0, 0.0, 0.0, 0.0)
+            self._emit_emotion("neutral")
+            self._emit_speaking(False)
+
     def _run_loop(self) -> None:
         pythoncom = None
         voice = None
@@ -329,7 +417,7 @@ class TextToSpeechEngine:
         finally:
             self._ready_event.set()
 
-        if not self._available or voice is None:
+        if not self._available and not self._elevenlabs_api_key:
             return
 
         SVSFlagsAsync = 1
@@ -355,6 +443,8 @@ class TextToSpeechEngine:
                     # Fallback phoneme timeline ONLY if SAPI OnViseme hasn't fired
                     if (
                         self._speaking
+                        and voice is not None
+                        and self._provider == "sapi"
                         and not self._received_sapi_viseme
                         and self._fallback_timeline
                         and (time.monotonic() - self._speech_started_at) >= 0.10
@@ -369,49 +459,61 @@ class TextToSpeechEngine:
                             self._fallback_idx += 1
 
                     # Poll SAPI RunningState (1 = done, 2 = speaking)
-                    try:
-                        if self._speaking and voice.Status.RunningState == 1:
-                            self._fallback_timeline = []
-                            self._emit_mouth(0.0, 0.0, 0.0, 0.0, 0.0)
-                            self._emit_emotion("neutral")
+                    if voice is not None and self._provider == "sapi":
+                        try:
+                            if self._speaking and voice.Status.RunningState == 1:
+                                self._fallback_timeline = []
+                                self._emit_mouth(0.0, 0.0, 0.0, 0.0, 0.0)
+                                self._emit_emotion("neutral")
+                                self._emit_speaking(False)
+                        except Exception:
                             self._emit_speaking(False)
-                    except Exception:
-                        self._emit_speaking(False)
                     continue
 
                 if cmd == "quit":
-                    try:
-                        voice.Speak("", SVSFlagsAsync | SVSFPurgeBeforeSpeak)
-                    except Exception:
-                        pass
+                    if voice is not None:
+                        try:
+                            voice.Speak("", SVSFlagsAsync | SVSFPurgeBeforeSpeak)
+                        except Exception:
+                            pass
                     break
 
                 if cmd == "stop":
-                    try:
-                        voice.Speak("", SVSFlagsAsync | SVSFPurgeBeforeSpeak)
-                    except Exception:
-                        pass
+                    if voice is not None:
+                        try:
+                            voice.Speak("", SVSFlagsAsync | SVSFPurgeBeforeSpeak)
+                        except Exception:
+                            pass
                     self._emit_speaking(False)
                     continue
 
                 if cmd == "configure":
-                    try:
-                        voice.Rate = self._rate
-                        voice.Volume = self._volume
-                        if self._voice_id:
-                            tokens = voice.GetVoices()
-                            for i in range(tokens.Count):
-                                tok = tokens.Item(i)
-                                if tok.Id == self._voice_id:
-                                    voice.Voice = tok
-                                    break
-                    except Exception:
-                        pass
+                    if voice is not None:
+                        try:
+                            voice.Rate = self._rate
+                            voice.Volume = self._volume
+                            if self._voice_id:
+                                tokens = voice.GetVoices()
+                                for i in range(tokens.Count):
+                                    tok = tokens.Item(i)
+                                    if tok.Id == self._voice_id:
+                                        voice.Voice = tok
+                                        break
+                        except Exception:
+                            pass
                     continue
 
                 if cmd == "speak":
                     gen, speech_text = payload
                     if gen != self._speak_generation:
+                        continue
+                    if self._provider == "elevenlabs" and self._elevenlabs_api_key:
+                        if self._speak_elevenlabs(gen, str(speech_text)):
+                            continue
+                        if gen != self._speak_generation:
+                            continue
+                    if voice is None:
+                        self._emit_speaking(False)
                         continue
                     try:
                         voice.Rate = self._rate

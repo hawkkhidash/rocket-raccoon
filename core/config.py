@@ -221,10 +221,12 @@ class SecretRedactingFilter(logging.Filter):
 
     _PATTERNS = [
         re.compile(r"(sk-[A-Za-z0-9_\-]{10,})"),
+        re.compile(r"(xi-[A-Za-z0-9_\-]{10,})", re.IGNORECASE),
         re.compile(r"(gsk_[A-Za-z0-9_\-]{10,})"),
         re.compile(r"(AIza[0-9A-Za-z_\-]{20,})"),
         re.compile(r"(AQ\.[A-Za-z0-9_\-]{16,})"),
         re.compile(r"(Bearer\s+[A-Za-z0-9_\-\.]{10,})", re.IGNORECASE),
+        re.compile(r"(xi-api-key['\"]?\s*[:=]\s*['\"]?)[A-Za-z0-9_\-]{8,}", re.IGNORECASE),
     ]
 
     def __init__(self, get_secret_fn=None) -> None:
@@ -233,9 +235,14 @@ class SecretRedactingFilter(logging.Filter):
 
     def filter(self, record: logging.LogRecord) -> bool:
         msg = record.getMessage()
-        secret = self._get_secret_fn() if self._get_secret_fn else ""
-        if secret and len(secret) >= 6 and secret in msg:
-            msg = msg.replace(secret, "***REDACTED***")
+        secrets_raw = self._get_secret_fn() if self._get_secret_fn else ""
+        if isinstance(secrets_raw, (list, tuple, set)):
+            secrets = [str(s) for s in secrets_raw if s]
+        else:
+            secrets = [str(secrets_raw)] if secrets_raw else []
+        for secret in secrets:
+            if len(secret) >= 6 and secret in msg:
+                msg = msg.replace(secret, "***REDACTED***")
         for pat in self._PATTERNS:
             msg = pat.sub("***REDACTED***", msg)
         record.msg = msg
@@ -278,14 +285,18 @@ class AppSettings:
     max_history_messages: int = 24
     sarcasm_level: str = "spicy"  # Locked to spicy mode
 
-    # Voice
+    # Voice & TTS Providers
     mic_device_index: int | None = None
     mic_device_name: str = "System Default"
     tts_enabled: bool = True
+    tts_provider: str = "sapi"  # "sapi" (Existing Voice Engine) | "elevenlabs"
     tts_voice_id: str = ""
     tts_voice_name: str = "System Default"
     tts_rate: int = 1       # SAPI range -10 to 10
     tts_volume: int = 90    # 0 to 100
+    elevenlabs_voice_id: str = "JBFqnCBsd6RMkjVDRZzb"
+    elevenlabs_voice_name: str = "George (Warm Raspy)"
+    elevenlabs_model_id: str = "eleven_multilingual_v2"
     wake_word_enabled: bool = False
     wake_word: str = "hey rocket"
     vosk_model_path: str = ""
@@ -339,7 +350,7 @@ class ConfigManager:
 
         self.settings = self._load_settings()
         self._api_keys_cache: dict[str, str] = self._load_api_keys()
-        self.logger = setup_logging(self.logs_dir, self.get_api_key)
+        self.logger = setup_logging(self.logs_dir, self.get_all_secrets)
 
     def _load_settings(self) -> AppSettings:
         defaults = AppSettings()
@@ -367,6 +378,8 @@ class ConfigManager:
                 defaults.wake_word_enabled = os.getenv("ROCKET_WAKE_WORD_ENABLED", "false").lower() == "true"
             if os.getenv("ROCKET_TTS_ENABLED"):
                 defaults.tts_enabled = os.getenv("ROCKET_TTS_ENABLED", "true").lower() == "true"
+            if os.getenv("ROCKET_TTS_PROVIDER"):
+                defaults.tts_provider = os.getenv("ROCKET_TTS_PROVIDER", defaults.tts_provider).strip().lower()
             if os.getenv("ROCKET_TTS_RATE"):
                 try:
                     defaults.tts_rate = int(os.getenv("ROCKET_TTS_RATE", "1"))
@@ -390,6 +403,8 @@ class ConfigManager:
 
         # Humor level is locked to spicy mode per user preference
         defaults.sarcasm_level = "spicy"
+        if getattr(defaults, "tts_provider", "sapi") not in ("sapi", "elevenlabs"):
+            defaults.tts_provider = "sapi"
         if defaults.theme in ("cyber_orange", ""):
             defaults.theme = "goat_crimson"
         if getattr(defaults, "interface_style", "") not in ("original", "holographic_desktop"):
@@ -442,11 +457,29 @@ class ConfigManager:
             "openai": "OPENAI_API_KEY",
             "groq": "GROQ_API_KEY",
             "openrouter": "OPENROUTER_API_KEY",
+            "elevenlabs": "ELEVENLABS_API_KEY",
         }
         specific = env_map.get(provider)
         if specific and os.getenv(specific):
             return self._clean_secret(os.getenv(specific, ""))
+        if provider == "elevenlabs":
+            return ""
         return self._clean_secret(os.getenv("ROCKET_API_KEY", ""))
+
+    def get_all_secrets(self) -> list[str]:
+        """Return all configured secrets (LLM + TTS providers) for log redaction."""
+        vals = [v for v in self._api_keys_cache.values() if v]
+        for prov in ("openai", "gemini", "groq", "openrouter", "elevenlabs"):
+            ev = self._env_key_for_provider(prov)
+            if ev and ev not in vals:
+                vals.append(ev)
+        return vals
+
+    def get_elevenlabs_api_key(self) -> str:
+        return self.get_api_key(provider="elevenlabs")
+
+    def set_elevenlabs_api_key(self, api_key: str) -> None:
+        self.set_api_key(api_key, provider="elevenlabs")
 
     def get_api_key(self, provider: str | None = None) -> str:
         """Return configured API key for active or specified provider from DPAPI store or env."""

@@ -35,6 +35,11 @@ from core.config import ConfigManager, PROVIDER_PRESETS, detect_api_provider
 from core.conversation import ConversationManager
 from core.memory import MemoryStore
 from voice.microphone import list_input_devices
+from voice.elevenlabs_tts import (
+    ELEVENLABS_DEFAULT_VOICES,
+    ELEVENLABS_MODELS,
+    test_elevenlabs_connection,
+)
 from voice.speech_to_text import (
     SpeechToTextEngine,
     download_vosk_accurate_english_model,
@@ -107,6 +112,17 @@ class _AIConnectionTestThread(QThread):
         self.completed.emit(ok, msg)
 
 
+class _ElevenLabsTestThread(QThread):
+    completed = Signal(dict)
+
+    def __init__(self, api_key: str) -> None:
+        super().__init__()
+        self.api_key = api_key
+
+    def run(self) -> None:
+        self.completed.emit(test_elevenlabs_connection(self.api_key))
+
+
 class SettingsView(QWidget):
     """Full settings editor covering AI, Voice, Theme, Permissions, and Memory."""
 
@@ -135,6 +151,7 @@ class SettingsView(QWidget):
         self.stt = stt
         self._dl_thread: _VoskDownloadThread | None = None
         self._test_thread: _AIConnectionTestThread | None = None
+        self._el_test_thread: _ElevenLabsTestThread | None = None
 
         self._build_ui()
         self.load_from_config()
@@ -297,6 +314,77 @@ class SettingsView(QWidget):
     def _build_voice_tab(self) -> QWidget:
         w = QWidget()
         lay = QVBoxLayout(w)
+        lay.setSpacing(10)
+
+        # Voice & Speech Engine section (Dual TTS Provider: Existing Voice Engine vs ElevenLabs)
+        engine_box = QGroupBox("Voice && Speech Engine")
+        e_lay = QVBoxLayout(engine_box)
+        e_form = QFormLayout()
+        e_form.setSpacing(8)
+
+        self.tts_provider_combo = QComboBox()
+        self.tts_provider_combo.addItem("Existing Voice Engine", "sapi")
+        self.tts_provider_combo.addItem("ElevenLabs", "elevenlabs")
+        self.tts_provider_combo.currentIndexChanged.connect(self._on_tts_provider_changed)
+        e_form.addRow("Voice Provider:", self.tts_provider_combo)
+
+        self.tts_enabled_chk = QCheckBox("Speak Rocket's responses automatically")
+        e_form.addRow("Auto-Speak:", self.tts_enabled_chk)
+        e_lay.addLayout(e_form)
+
+        # Existing Voice Engine (Windows SAPI) panel
+        self.sapi_panel = QWidget()
+        sapi_form = QFormLayout(self.sapi_panel)
+        sapi_form.setContentsMargins(0, 4, 0, 0)
+        self.voice_combo = QComboBox()
+        sapi_form.addRow("SAPI Voice:", self.voice_combo)
+        e_lay.addWidget(self.sapi_panel)
+
+        # ElevenLabs API Configuration panel
+        self.elevenlabs_panel = QWidget()
+        el_form = QFormLayout(self.elevenlabs_panel)
+        el_form.setContentsMargins(0, 4, 0, 0)
+        el_form.setSpacing(8)
+
+        el_key_row = QHBoxLayout()
+        self.el_api_key_edit = QLineEdit()
+        self.el_api_key_edit.setEchoMode(QLineEdit.Password)
+        self.el_api_key_edit.setPlaceholderText("Enter ElevenLabs API key (encrypted with DPAPI)")
+        self.el_show_key_btn = QPushButton("Show API Key")
+        self.el_show_key_btn.setCheckable(True)
+        self.el_show_key_btn.toggled.connect(self._on_el_toggle_key_visibility)
+        self.el_save_key_btn = QPushButton("Save API Key")
+        self.el_save_key_btn.clicked.connect(self._save_elevenlabs_key)
+        el_key_row.addWidget(self.el_api_key_edit, 1)
+        el_key_row.addWidget(self.el_show_key_btn)
+        el_key_row.addWidget(self.el_save_key_btn)
+        el_form.addRow("ElevenLabs API Key:", el_key_row)
+
+        el_test_row = QHBoxLayout()
+        self.el_test_btn = QPushButton("Test Connection")
+        self.el_test_btn.setObjectName("AccentBlueButton")
+        self.el_test_btn.clicked.connect(self._test_elevenlabs_connection)
+        self.el_status_lbl = QLabel("Disconnected (not tested)")
+        self.el_status_lbl.setWordWrap(True)
+        self.el_status_lbl.setStyleSheet("color: #8F9BB3;")
+        el_test_row.addWidget(self.el_test_btn)
+        el_test_row.addWidget(self.el_status_lbl, 1)
+        el_form.addRow("Connection Status:", el_test_row)
+
+        self.el_voice_combo = QComboBox()
+        for v in ELEVENLABS_DEFAULT_VOICES:
+            self.el_voice_combo.addItem(v["name"], v["id"])
+        el_form.addRow("ElevenLabs Voice:", self.el_voice_combo)
+
+        self.el_model_combo = QComboBox()
+        self.el_model_combo.setEditable(True)
+        for mid, label in ELEVENLABS_MODELS:
+            self.el_model_combo.addItem(label, mid)
+        el_form.addRow("ElevenLabs Model:", self.el_model_combo)
+
+        e_lay.addWidget(self.elevenlabs_panel)
+        lay.addWidget(engine_box)
+
         form = QFormLayout()
         form.setSpacing(10)
 
@@ -307,12 +395,6 @@ class SettingsView(QWidget):
         mic_row.addWidget(self.mic_combo, 1)
         mic_row.addWidget(refresh_mic_btn)
         form.addRow("Microphone:", mic_row)
-
-        self.tts_enabled_chk = QCheckBox("Speak Rocket's responses automatically (Windows SAPI)")
-        form.addRow("Auto-Speak:", self.tts_enabled_chk)
-
-        self.voice_combo = QComboBox()
-        form.addRow("SAPI Voice:", self.voice_combo)
 
         rate_row = QHBoxLayout()
         self.rate_slider = QSlider(Qt.Horizontal)
@@ -380,12 +462,104 @@ class SettingsView(QWidget):
         for v in self.tts.list_voices():
             self.voice_combo.addItem(v["name"], v["id"])
 
-    def _test_tts(self) -> None:
+    def _on_tts_provider_changed(self) -> None:
+        prov = str(self.tts_provider_combo.currentData() or "sapi")
+        is_el = (prov == "elevenlabs")
+        self.sapi_panel.setVisible(not is_el)
+        self.elevenlabs_panel.setVisible(is_el)
+
+    def _on_el_toggle_key_visibility(self, checked: bool) -> None:
+        self.el_api_key_edit.setEchoMode(QLineEdit.Normal if checked else QLineEdit.Password)
+        self.el_show_key_btn.setText("Hide API Key" if checked else "Show API Key")
+
+    def _save_elevenlabs_key(self) -> None:
+        key = self.config._clean_secret(self.el_api_key_edit.text())
+        self.config.set_elevenlabs_api_key(key)
+        self._apply_tts_fields_to_config_and_engine()
+        if key:
+            self.el_status_lbl.setStyleSheet("color: #2EE59D; font-weight: 600;")
+            self.el_status_lbl.setText("API key encrypted & saved securely.")
+        else:
+            self.el_status_lbl.setStyleSheet("color: #FFB020; font-weight: 600;")
+            self.el_status_lbl.setText("ElevenLabs API key cleared.")
+
+    def _test_elevenlabs_connection(self) -> None:
+        if self._el_test_thread and self._el_test_thread.isRunning():
+            return
+        key = self.config._clean_secret(self.el_api_key_edit.text())
+        self.config.set_elevenlabs_api_key(key)
+        self.el_test_btn.setEnabled(False)
+        self.el_status_lbl.setStyleSheet("color: #00D4FF; font-weight: 600;")
+        self.el_status_lbl.setText("Connecting to ElevenLabs...")
+        self._el_test_thread = _ElevenLabsTestThread(key)
+        self._el_test_thread.completed.connect(self._on_elevenlabs_test_done)
+        self._el_test_thread.start()
+
+    def _on_elevenlabs_test_done(self, res: dict) -> None:
+        self.el_test_btn.setEnabled(True)
+        ok = bool(res.get("ok"))
+        color = "#2EE59D" if ok else "#FF4D6D"
+        self.el_status_lbl.setStyleSheet(f"color: {color}; font-weight: 600;")
+        self.el_status_lbl.setText(str(res.get("message") if ok else res.get("error", "Connection failed.")))
+
+        cur_vid = str(self.el_voice_combo.currentData() or self.config.settings.elevenlabs_voice_id)
+        voices = res.get("voices") or []
+        if voices:
+            self.el_voice_combo.clear()
+            for v in voices:
+                self.el_voice_combo.addItem(v["name"], v["id"])
+            idx = self.el_voice_combo.findData(cur_vid)
+            self.el_voice_combo.setCurrentIndex(idx if idx >= 0 else 0)
+
+        cur_mid = str(self.el_model_combo.currentData() or self.el_model_combo.currentText() or self.config.settings.elevenlabs_model_id)
+        models = res.get("models") or []
+        if models:
+            self.el_model_combo.clear()
+            for mid, label in models:
+                self.el_model_combo.addItem(label, mid)
+            midx = self.el_model_combo.findData(cur_mid)
+            if midx >= 0:
+                self.el_model_combo.setCurrentIndex(midx)
+            else:
+                self.el_model_combo.setCurrentText(cur_mid)
+
+        if ok:
+            self._apply_tts_fields_to_config_and_engine()
+            self.config.save_settings()
+            self.settings_applied.emit()
+
+    def _apply_tts_fields_to_config_and_engine(self) -> None:
+        s = self.config.settings
+        prov = str(self.tts_provider_combo.currentData() or "sapi")
+        s.tts_provider = prov if prov in ("sapi", "elevenlabs") else "sapi"
+        s.tts_enabled = self.tts_enabled_chk.isChecked()
+        s.tts_voice_id = str(self.voice_combo.currentData() or "")
+        s.tts_voice_name = self.voice_combo.currentText()
+        s.tts_rate = self.rate_slider.value()
+        s.tts_volume = self.vol_slider.value()
+
+        el_key = self.config._clean_secret(self.el_api_key_edit.text())
+        self.config.set_elevenlabs_api_key(el_key)
+        s.elevenlabs_voice_id = str(self.el_voice_combo.currentData() or s.elevenlabs_voice_id)
+        s.elevenlabs_voice_name = self.el_voice_combo.currentText()
+        el_m = self.el_model_combo.currentData()
+        s.elevenlabs_model_id = str(el_m if el_m else self.el_model_combo.currentText().strip() or "eleven_multilingual_v2")
+
         self.tts.configure(
-            rate=self.rate_slider.value(),
-            volume=self.vol_slider.value(),
-            voice_id=str(self.voice_combo.currentData() or ""),
+            rate=s.tts_rate,
+            volume=s.tts_volume,
+            voice_id=s.tts_voice_id,
+            provider=s.tts_provider,
+            elevenlabs_api_key=el_key,
+            elevenlabs_voice_id=s.elevenlabs_voice_id,
+            elevenlabs_model_id=s.elevenlabs_model_id,
         )
+
+    def _test_tts(self) -> None:
+        self._apply_tts_fields_to_config_and_engine()
+        if self.config.settings.tts_provider == "elevenlabs" and not self.config.get_elevenlabs_api_key():
+            QMessageBox.warning(self, "ElevenLabs", "Enter and save your ElevenLabs API key first.")
+            return
         self.tts.speak("Rocket Raccoon audio check. Loud, clear, and dangerously intelligent.")
 
     def _refresh_vosk_status(self) -> None:
@@ -688,6 +862,21 @@ class SettingsView(QWidget):
         v_idx = self.voice_combo.findData(s.tts_voice_id)
         self.voice_combo.setCurrentIndex(v_idx if v_idx >= 0 else 0)
 
+        p_idx = self.tts_provider_combo.findData(getattr(s, "tts_provider", "sapi"))
+        self.tts_provider_combo.setCurrentIndex(p_idx if p_idx >= 0 else 0)
+        self.el_api_key_edit.setText(self.config.get_elevenlabs_api_key())
+        el_v_idx = self.el_voice_combo.findData(getattr(s, "elevenlabs_voice_id", "JBFqnCBsd6RMkjVDRZzb"))
+        self.el_voice_combo.setCurrentIndex(el_v_idx if el_v_idx >= 0 else 0)
+        el_m_idx = self.el_model_combo.findData(getattr(s, "elevenlabs_model_id", "eleven_multilingual_v2"))
+        if el_m_idx >= 0:
+            self.el_model_combo.setCurrentIndex(el_m_idx)
+        else:
+            self.el_model_combo.setCurrentText(getattr(s, "elevenlabs_model_id", "eleven_multilingual_v2"))
+        if self.config.get_elevenlabs_api_key():
+            self.el_status_lbl.setStyleSheet("color: #2EE59D;")
+            self.el_status_lbl.setText("API key configured (click Test Connection to verify & load voices).")
+        self._on_tts_provider_changed()
+
         self.tts_enabled_chk.setChecked(s.tts_enabled)
         self.rate_slider.setValue(s.tts_rate)
         self.vol_slider.setValue(s.tts_volume)
@@ -743,11 +932,7 @@ class SettingsView(QWidget):
 
         s.mic_device_index = self.mic_combo.currentData()
         s.mic_device_name = self.mic_combo.currentText()
-        s.tts_enabled = self.tts_enabled_chk.isChecked()
-        s.tts_voice_id = str(self.voice_combo.currentData() or "")
-        s.tts_voice_name = self.voice_combo.currentText()
-        s.tts_rate = self.rate_slider.value()
-        s.tts_volume = self.vol_slider.value()
+        self._apply_tts_fields_to_config_and_engine()
         s.wake_word_enabled = self.wake_enabled_chk.isChecked()
         s.wake_word = self.wake_phrase_edit.text().strip() or "hey rocket"
 
@@ -788,7 +973,7 @@ class SettingsView(QWidget):
             s.allowed_directories = dirs
 
         self.config.save_settings()
-        self.tts.configure(rate=s.tts_rate, volume=s.tts_volume, voice_id=s.tts_voice_id)
+        self._apply_tts_fields_to_config_and_engine()
 
         if style_updated:
             self.interface_style_changed.emit(new_style)
