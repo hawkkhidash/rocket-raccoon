@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QFileDialog,
     QFormLayout,
+    QFrame,
     QGroupBox,
     QHBoxLayout,
     QInputDialog,
@@ -22,6 +23,8 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QProgressBar,
     QPushButton,
+    QScrollArea,
+    QSizePolicy,
     QSlider,
     QTabWidget,
     QTableWidget,
@@ -131,6 +134,7 @@ class SettingsView(QWidget):
     interface_style_changed = Signal(str)
     visual_quality_changed = Signal(str)
     history_cleared = Signal()
+    _tts_error_signal = Signal(str)
 
     def __init__(
         self,
@@ -154,6 +158,8 @@ class SettingsView(QWidget):
         self._el_test_thread: _ElevenLabsTestThread | None = None
 
         self._build_ui()
+        self._tts_error_signal.connect(self._on_tts_runtime_error)
+        self.tts.set_error_callback(lambda msg: self._tts_error_signal.emit(msg))
         self.load_from_config()
 
     def showEvent(self, event) -> None:  # noqa: N802
@@ -312,48 +318,76 @@ class SettingsView(QWidget):
     # --- Tab 2: Voice & Speech ---------------------------------------------------
 
     def _build_voice_tab(self) -> QWidget:
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+
         w = QWidget()
+        w.setStyleSheet("background: transparent;")
         lay = QVBoxLayout(w)
-        lay.setSpacing(10)
+        lay.setContentsMargins(6, 6, 12, 10)
+        lay.setSpacing(12)
+
+        def _prep(ctl, h: int = 34) -> None:
+            ctl.setMinimumHeight(h)
+            ctl.setSizePolicy(ctl.sizePolicy().horizontalPolicy(), QSizePolicy.Fixed)
 
         # Voice & Speech Engine section (Dual TTS Provider: Existing Voice Engine vs ElevenLabs)
         engine_box = QGroupBox("Voice && Speech Engine")
         e_lay = QVBoxLayout(engine_box)
+        e_lay.setContentsMargins(12, 18, 12, 12)
+        e_lay.setSpacing(10)
+
         e_form = QFormLayout()
-        e_form.setSpacing(8)
+        e_form.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
+        e_form.setHorizontalSpacing(14)
+        e_form.setVerticalSpacing(10)
 
         self.tts_provider_combo = QComboBox()
         self.tts_provider_combo.addItem("Existing Voice Engine", "sapi")
         self.tts_provider_combo.addItem("ElevenLabs", "elevenlabs")
+        _prep(self.tts_provider_combo, 34)
         self.tts_provider_combo.currentIndexChanged.connect(self._on_tts_provider_changed)
         e_form.addRow("Voice Provider:", self.tts_provider_combo)
 
         self.tts_enabled_chk = QCheckBox("Speak Rocket's responses automatically")
+        self.tts_enabled_chk.setMinimumHeight(26)
         e_form.addRow("Auto-Speak:", self.tts_enabled_chk)
         e_lay.addLayout(e_form)
 
         # Existing Voice Engine (Windows SAPI) panel
         self.sapi_panel = QWidget()
         sapi_form = QFormLayout(self.sapi_panel)
+        sapi_form.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
         sapi_form.setContentsMargins(0, 4, 0, 0)
+        sapi_form.setHorizontalSpacing(14)
+        sapi_form.setVerticalSpacing(10)
         self.voice_combo = QComboBox()
+        _prep(self.voice_combo, 34)
         sapi_form.addRow("SAPI Voice:", self.voice_combo)
         e_lay.addWidget(self.sapi_panel)
 
         # ElevenLabs API Configuration panel
         self.elevenlabs_panel = QWidget()
         el_form = QFormLayout(self.elevenlabs_panel)
-        el_form.setContentsMargins(0, 4, 0, 0)
-        el_form.setSpacing(8)
+        el_form.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
+        el_form.setContentsMargins(0, 6, 0, 2)
+        el_form.setHorizontalSpacing(14)
+        el_form.setVerticalSpacing(10)
 
         el_key_row = QHBoxLayout()
+        el_key_row.setSpacing(8)
         self.el_api_key_edit = QLineEdit()
         self.el_api_key_edit.setEchoMode(QLineEdit.Password)
-        self.el_api_key_edit.setPlaceholderText("Enter ElevenLabs API key (encrypted with DPAPI)")
+        self.el_api_key_edit.setPlaceholderText("Enter ElevenLabs Secret API key (starts with sk_)")
+        _prep(self.el_api_key_edit, 34)
         self.el_show_key_btn = QPushButton("Show API Key")
         self.el_show_key_btn.setCheckable(True)
+        _prep(self.el_show_key_btn, 34)
         self.el_show_key_btn.toggled.connect(self._on_el_toggle_key_visibility)
         self.el_save_key_btn = QPushButton("Save API Key")
+        _prep(self.el_save_key_btn, 34)
         self.el_save_key_btn.clicked.connect(self._save_elevenlabs_key)
         el_key_row.addWidget(self.el_api_key_edit, 1)
         el_key_row.addWidget(self.el_show_key_btn)
@@ -361,23 +395,28 @@ class SettingsView(QWidget):
         el_form.addRow("ElevenLabs API Key:", el_key_row)
 
         el_test_row = QHBoxLayout()
+        el_test_row.setSpacing(10)
         self.el_test_btn = QPushButton("Test Connection")
         self.el_test_btn.setObjectName("AccentBlueButton")
+        _prep(self.el_test_btn, 34)
         self.el_test_btn.clicked.connect(self._test_elevenlabs_connection)
         self.el_status_lbl = QLabel("Disconnected (not tested)")
         self.el_status_lbl.setWordWrap(True)
+        self.el_status_lbl.setMinimumHeight(28)
         self.el_status_lbl.setStyleSheet("color: #8F9BB3;")
         el_test_row.addWidget(self.el_test_btn)
         el_test_row.addWidget(self.el_status_lbl, 1)
         el_form.addRow("Connection Status:", el_test_row)
 
         self.el_voice_combo = QComboBox()
+        _prep(self.el_voice_combo, 34)
         for v in ELEVENLABS_DEFAULT_VOICES:
             self.el_voice_combo.addItem(v["name"], v["id"])
         el_form.addRow("ElevenLabs Voice:", self.el_voice_combo)
 
         self.el_model_combo = QComboBox()
         self.el_model_combo.setEditable(True)
+        _prep(self.el_model_combo, 34)
         for mid, label in ELEVENLABS_MODELS:
             self.el_model_combo.addItem(label, mid)
         el_form.addRow("ElevenLabs Model:", self.el_model_combo)
@@ -385,12 +424,20 @@ class SettingsView(QWidget):
         e_lay.addWidget(self.elevenlabs_panel)
         lay.addWidget(engine_box)
 
+        audio_box = QGroupBox("Audio, Speed && Wake-Word")
+        audio_lay = QVBoxLayout(audio_box)
+        audio_lay.setContentsMargins(12, 18, 12, 12)
         form = QFormLayout()
-        form.setSpacing(10)
+        form.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
+        form.setHorizontalSpacing(14)
+        form.setVerticalSpacing(10)
 
         mic_row = QHBoxLayout()
+        mic_row.setSpacing(8)
         self.mic_combo = QComboBox()
+        _prep(self.mic_combo, 34)
         refresh_mic_btn = QPushButton("Refresh")
+        _prep(refresh_mic_btn, 34)
         refresh_mic_btn.clicked.connect(self._populate_microphones)
         mic_row.addWidget(self.mic_combo, 1)
         mic_row.addWidget(refresh_mic_btn)
@@ -399,6 +446,7 @@ class SettingsView(QWidget):
         rate_row = QHBoxLayout()
         self.rate_slider = QSlider(Qt.Horizontal)
         self.rate_slider.setRange(-10, 10)
+        self.rate_slider.setMinimumHeight(26)
         self.rate_val_lbl = QLabel("1")
         self.rate_slider.valueChanged.connect(lambda v: self.rate_val_lbl.setText(str(v)))
         rate_row.addWidget(self.rate_slider, 1)
@@ -408,6 +456,7 @@ class SettingsView(QWidget):
         vol_row = QHBoxLayout()
         self.vol_slider = QSlider(Qt.Horizontal)
         self.vol_slider.setRange(0, 100)
+        self.vol_slider.setMinimumHeight(26)
         self.vol_val_lbl = QLabel("90%")
         self.vol_slider.valueChanged.connect(lambda v: self.vol_val_lbl.setText(f"{v}%"))
         vol_row.addWidget(self.vol_slider, 1)
@@ -415,29 +464,39 @@ class SettingsView(QWidget):
         form.addRow("TTS Volume:", vol_row)
 
         test_voice_btn = QPushButton("Test Voice")
+        _prep(test_voice_btn, 36)
         test_voice_btn.clicked.connect(self._test_tts)
         form.addRow("", test_voice_btn)
 
         self.wake_enabled_chk = QCheckBox("Enable offline wake-word listener (requires Vosk model)")
+        self.wake_enabled_chk.setMinimumHeight(26)
         form.addRow("Wake-Word:", self.wake_enabled_chk)
 
         self.wake_phrase_edit = QLineEdit()
         self.wake_phrase_edit.setPlaceholderText("hey rocket")
+        _prep(self.wake_phrase_edit, 34)
         form.addRow("Wake-Word Phrase:", self.wake_phrase_edit)
 
-        lay.addLayout(form)
+        audio_lay.addLayout(form)
+        lay.addWidget(audio_box)
 
         # Vosk model box
         vosk_box = QGroupBox("Offline Speech Recognition (English models; audio stays on this PC)")
         v_lay = QVBoxLayout(vosk_box)
+        v_lay.setContentsMargins(12, 18, 12, 12)
+        v_lay.setSpacing(10)
         self.vosk_status_lbl = QLabel("Checking Vosk model...")
+        self.vosk_status_lbl.setWordWrap(True)
         v_lay.addWidget(self.vosk_status_lbl)
 
         dl_row = QHBoxLayout()
+        dl_row.setSpacing(10)
         self.dl_vosk_btn = QPushButton("Download Small Model (~40MB)")
         self.dl_vosk_btn.setObjectName("AccentBlueButton")
+        _prep(self.dl_vosk_btn, 36)
         self.dl_vosk_btn.clicked.connect(lambda: self._start_vosk_download("small"))
         self.dl_vosk_accurate_btn = QPushButton("Download More Accurate Model (~128MB)")
+        _prep(self.dl_vosk_accurate_btn, 36)
         self.dl_vosk_accurate_btn.clicked.connect(lambda: self._start_vosk_download("accurate"))
         self.vosk_progress = QProgressBar()
         self.vosk_progress.setVisible(False)
@@ -448,7 +507,9 @@ class SettingsView(QWidget):
 
         lay.addWidget(vosk_box)
         lay.addStretch(1)
-        return w
+
+        scroll.setWidget(w)
+        return scroll
 
     def _populate_microphones(self) -> None:
         self.mic_combo.clear()
@@ -461,6 +522,10 @@ class SettingsView(QWidget):
         self.voice_combo.addItem("System Default SAPI Voice", "")
         for v in self.tts.list_voices():
             self.voice_combo.addItem(v["name"], v["id"])
+
+    def _on_tts_runtime_error(self, msg: str) -> None:
+        self.el_status_lbl.setStyleSheet("color: #FF4D6D; font-weight: 600;")
+        self.el_status_lbl.setText(f"ElevenLabs error (using fallback voice): {msg}")
 
     def _on_tts_provider_changed(self) -> None:
         prov = str(self.tts_provider_combo.currentData() or "sapi")
@@ -476,12 +541,17 @@ class SettingsView(QWidget):
         key = self.config._clean_secret(self.el_api_key_edit.text())
         self.config.set_elevenlabs_api_key(key)
         self._apply_tts_fields_to_config_and_engine()
-        if key:
-            self.el_status_lbl.setStyleSheet("color: #2EE59D; font-weight: 600;")
-            self.el_status_lbl.setText("API key encrypted & saved securely.")
-        else:
+        if not key:
             self.el_status_lbl.setStyleSheet("color: #FFB020; font-weight: 600;")
             self.el_status_lbl.setText("ElevenLabs API key cleared.")
+        elif len(key) == 64 and not key.startswith(("sk_", "xi-")):
+            self.el_status_lbl.setStyleSheet("color: #FF4D6D; font-weight: 600;")
+            self.el_status_lbl.setText(
+                "Saved, but this looks like an ElevenLabs Key ID (not a secret key starting with sk_). Click Test Connection to verify."
+            )
+        else:
+            self.el_status_lbl.setStyleSheet("color: #2EE59D; font-weight: 600;")
+            self.el_status_lbl.setText("API key encrypted & saved securely.")
 
     def _test_elevenlabs_connection(self) -> None:
         if self._el_test_thread and self._el_test_thread.isRunning():
@@ -864,7 +934,8 @@ class SettingsView(QWidget):
 
         p_idx = self.tts_provider_combo.findData(getattr(s, "tts_provider", "sapi"))
         self.tts_provider_combo.setCurrentIndex(p_idx if p_idx >= 0 else 0)
-        self.el_api_key_edit.setText(self.config.get_elevenlabs_api_key())
+        el_key_saved = self.config.get_elevenlabs_api_key()
+        self.el_api_key_edit.setText(el_key_saved)
         el_v_idx = self.el_voice_combo.findData(getattr(s, "elevenlabs_voice_id", "sEvGe9OwdHzYMnAxOHZM"))
         self.el_voice_combo.setCurrentIndex(el_v_idx if el_v_idx >= 0 else 0)
         el_m_idx = self.el_model_combo.findData(getattr(s, "elevenlabs_model_id", "eleven_multilingual_v2"))
@@ -872,9 +943,13 @@ class SettingsView(QWidget):
             self.el_model_combo.setCurrentIndex(el_m_idx)
         else:
             self.el_model_combo.setCurrentText(getattr(s, "elevenlabs_model_id", "eleven_multilingual_v2"))
-        if self.config.get_elevenlabs_api_key():
-            self.el_status_lbl.setStyleSheet("color: #2EE59D;")
-            self.el_status_lbl.setText("API key configured (click Test Connection to verify & load voices).")
+        if el_key_saved:
+            if len(el_key_saved) == 64 and not el_key_saved.startswith(("sk_", "xi-")):
+                self.el_status_lbl.setStyleSheet("color: #FF4D6D; font-weight: 600;")
+                self.el_status_lbl.setText("Stored value is a Key ID, not a secret key (sk_...). Replace it with your ElevenLabs sk_ key.")
+            else:
+                self.el_status_lbl.setStyleSheet("color: #2EE59D;")
+                self.el_status_lbl.setText("API key configured (click Test Connection to verify & load voices).")
         self._on_tts_provider_changed()
 
         self.tts_enabled_chk.setChecked(s.tts_enabled)

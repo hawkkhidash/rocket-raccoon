@@ -175,6 +175,7 @@ class TextToSpeechEngine:
         self._on_mouth_updated: Callable[[float, float], None] | None = None
         self._on_viseme_updated: Callable[[float, float, float, float, float], None] | None = None
         self._on_emotion_changed: Callable[[str], None] | None = None
+        self._on_tts_error: Callable[[str], None] | None = None
         self._available = False
         self._voices_cache: list[dict[str, str]] = []
         self._received_sapi_viseme = False
@@ -213,6 +214,16 @@ class TextToSpeechEngine:
 
     def set_emotion_callback(self, cb: Callable[[str], None] | None) -> None:
         self._on_emotion_changed = cb
+
+    def set_error_callback(self, cb: Callable[[str], None] | None) -> None:
+        self._on_tts_error = cb
+
+    def _emit_error(self, msg: str) -> None:
+        if self._on_tts_error:
+            try:
+                self._on_tts_error(msg)
+            except Exception:
+                pass
 
     def _emit_emotion(self, emotion: str) -> None:
         if self._on_emotion_changed:
@@ -332,6 +343,8 @@ class TextToSpeechEngine:
             rate=self._rate,
         )
         if not res.get("ok") or gen != self._speak_generation:
+            if res.get("error"):
+                self._emit_error(str(res["error"]))
             return False
 
         timeline = build_phoneme_timeline(speech_text)
