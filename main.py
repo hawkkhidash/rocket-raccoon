@@ -55,7 +55,7 @@ def main() -> int:
         voice_id=config.settings.tts_voice_id,
         provider=getattr(config.settings, "tts_provider", "sapi"),
         elevenlabs_api_key=config.get_elevenlabs_api_key(),
-        elevenlabs_voice_id=getattr(config.settings, "elevenlabs_voice_id", "JBFqnCBsd6RMkjVDRZzb"),
+        elevenlabs_voice_id=getattr(config.settings, "elevenlabs_voice_id", "sEvGe9OwdHzYMnAxOHZM"),
         elevenlabs_model_id=getattr(config.settings, "elevenlabs_model_id", "eleven_multilingual_v2"),
     )
     stt = SpeechToTextEngine(config)

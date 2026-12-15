@@ -865,7 +865,7 @@ class SettingsView(QWidget):
         p_idx = self.tts_provider_combo.findData(getattr(s, "tts_provider", "sapi"))
         self.tts_provider_combo.setCurrentIndex(p_idx if p_idx >= 0 else 0)
         self.el_api_key_edit.setText(self.config.get_elevenlabs_api_key())
-        el_v_idx = self.el_voice_combo.findData(getattr(s, "elevenlabs_voice_id", "JBFqnCBsd6RMkjVDRZzb"))
+        el_v_idx = self.el_voice_combo.findData(getattr(s, "elevenlabs_voice_id", "sEvGe9OwdHzYMnAxOHZM"))
         self.el_voice_combo.setCurrentIndex(el_v_idx if el_v_idx >= 0 else 0)
         el_m_idx = self.el_model_combo.findData(getattr(s, "elevenlabs_model_id", "eleven_multilingual_v2"))
         if el_m_idx >= 0:

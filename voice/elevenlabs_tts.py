@@ -23,6 +23,7 @@ ELEVENLABS_MODELS: list[tuple[str, str]] = [
 ]
 
 ELEVENLABS_DEFAULT_VOICES: list[dict[str, str]] = [
+    {"id": "sEvGe9OwdHzYMnAxOHZM", "name": "Rocket Voice (sEvGe9OwdHzYMnAxOHZM)"},
     {"id": "JBFqnCBsd6RMkjVDRZzb", "name": "George (Warm Raspy)"},
     {"id": "pNInz6obpgDQGcFmaJgB", "name": "Adam (Deep Narrative)"},
     {"id": "TX3LPaxmHKxFdv7VOQHJ", "name": "Liam (Crisp Energetic)"},
