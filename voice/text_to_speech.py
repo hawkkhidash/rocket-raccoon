@@ -342,6 +342,16 @@ class TextToSpeechEngine:
             text=speech_text,
             rate=self._rate,
         )
+        # If free-tier account blocks a Library/Professional voice (HTTP 402), auto-fallback to Premade Callum
+        if not res.get("ok") and "402" in str(res.get("error", "")) and self._elevenlabs_voice_id != "N2lVS1w4EtoT3dr4eOWO":
+            self._emit_error(f"{res.get('error')} — playing Callum (Premade) instead.")
+            res = synthesize_elevenlabs_audio(
+                api_key=self._elevenlabs_api_key,
+                voice_id="N2lVS1w4EtoT3dr4eOWO",
+                model_id=self._elevenlabs_model_id,
+                text=speech_text,
+                rate=self._rate,
+            )
         if not res.get("ok") or gen != self._speak_generation:
             if res.get("error"):
                 self._emit_error(str(res["error"]))

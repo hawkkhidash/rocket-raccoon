@@ -23,12 +23,13 @@ ELEVENLABS_MODELS: list[tuple[str, str]] = [
 ]
 
 ELEVENLABS_DEFAULT_VOICES: list[dict[str, str]] = [
-    {"id": "sEvGe9OwdHzYMnAxOHZM", "name": "Rocket Voice (sEvGe9OwdHzYMnAxOHZM)"},
-    {"id": "JBFqnCBsd6RMkjVDRZzb", "name": "George (Warm Raspy)"},
-    {"id": "pNInz6obpgDQGcFmaJgB", "name": "Adam (Deep Narrative)"},
-    {"id": "TX3LPaxmHKxFdv7VOQHJ", "name": "Liam (Crisp Energetic)"},
-    {"id": "EXAVITQu4vr4xnSDxMaL", "name": "Sarah (Clear Conversational)"},
-    {"id": "CwhRBWXzGAHq8TQ4Fs17", "name": "Roger (Confident Classic)"},
+    {"id": "N2lVS1w4EtoT3dr4eOWO", "name": "Callum - Husky Trickster (Premade)"},
+    {"id": "IKne3meq5aSn9XLyUdCD", "name": "Charlie - Deep, Confident, Energetic (Premade)"},
+    {"id": "SOYHLrjzK2X1ezoPC6cr", "name": "Harry - Fierce Warrior (Premade)"},
+    {"id": "JBFqnCBsd6RMkjVDRZzb", "name": "George - Warm, Captivating Storyteller (Premade)"},
+    {"id": "TX3LPaxmHKxFdv7VOQHJ", "name": "Liam - Energetic (Premade)"},
+    {"id": "EXAVITQu4vr4xnSDxMaL", "name": "Sarah - Confident (Premade)"},
+    {"id": "CwhRBWXzGAHq8TQ4Fs17", "name": "Roger - Casual (Premade)"},
 ]
 
 
@@ -92,7 +93,12 @@ def test_elevenlabs_connection(api_key: str, timeout: float = 10.0) -> dict[str,
                 vname = str(v.get("name") or "").strip()
                 cat = str(v.get("category") or "").strip()
                 if vid and vname:
-                    label = f"{vname} ({cat.title()})" if cat else vname
+                    if cat.lower() == "professional":
+                        label = f"{vname} (Library/Paid API)"
+                    elif cat:
+                        label = f"{vname} ({cat.title()})"
+                    else:
+                        label = vname
                     voices.append({"id": vid, "name": label})
 
             models = list(ELEVENLABS_MODELS)

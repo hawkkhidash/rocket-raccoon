@@ -295,8 +295,8 @@ class AppSettings:
     tts_voice_name: str = "System Default"
     tts_rate: int = 1       # SAPI range -10 to 10
     tts_volume: int = 90    # 0 to 100
-    elevenlabs_voice_id: str = "sEvGe9OwdHzYMnAxOHZM"
-    elevenlabs_voice_name: str = "Rocket Voice (sEvGe9OwdHzYMnAxOHZM)"
+    elevenlabs_voice_id: str = "N2lVS1w4EtoT3dr4eOWO"
+    elevenlabs_voice_name: str = "Callum - Husky Trickster (Premade)"
     elevenlabs_model_id: str = "eleven_multilingual_v2"
     wake_word_enabled: bool = False
     wake_word: str = "hey rocket"
