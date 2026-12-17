@@ -36,6 +36,7 @@ from ui.hud_widgets import CommandStageBackdrop, TacticalMicroStatusPill, make_t
 from ui.pc_info_view import PCInfoView
 from ui.settings_window import SettingsView
 from ui.styles import build_stylesheet, get_palette
+from ui.writing_widget import WritingStudioWidget
 from ui.vision_dialog import VisionPermissionDialog
 from voice.microphone import get_default_input_device
 from voice.speech_to_text import MIC_OFF_PHRASES, SpeechToTextEngine, is_stop_command
@@ -296,6 +297,18 @@ class RocketMainWindow(QMainWindow):
         self._style_roast_micro_btn(False)
         self.roast_btn.clicked.connect(self._trigger_roast_mode)
 
+        self.write_btn = QPushButton("Write")
+        self.write_btn.setFixedHeight(26)
+        self.write_btn.setCursor(Qt.PointingHandCursor)
+        self.write_btn.setToolTip("Open Universal Writing Studio")
+        self.write_btn.setStyleSheet(
+            "QPushButton { background-color: rgba(4, 15, 32, 0.72); color: #BAEFFF; "
+            "border: 1px solid rgba(0, 217, 255, 0.36); border-radius: 13px; padding: 0 10px; "
+            "font-size: 10.5px; font-weight: 700; }"
+            "QPushButton:hover { border-color: #00D9FF; background-color: rgba(0, 217, 255, 0.18); color: #FFFFFF; }"
+        )
+        self.write_btn.clicked.connect(lambda: self.open_command_overlay("writing"))
+
         self.header_vision_pill = QPushButton("● LIVE VISION  ✕")
         self.header_vision_pill.setFixedHeight(26)
         self.header_vision_pill.setVisible(False)
@@ -341,6 +354,7 @@ class RocketMainWindow(QMainWindow):
         h_lay.addWidget(self.online_badge)
         h_lay.addWidget(self.settings_btn)
         h_lay.addWidget(self.roast_btn)
+        h_lay.addWidget(self.write_btn)
         h_lay.addStretch(1)
         h_lay.addWidget(self.header_vision_pill)
         h_lay.addStretch(1)
@@ -401,6 +415,8 @@ class RocketMainWindow(QMainWindow):
         )
         self.weapons_view = _WeaponsArmoryPanel(self.config)
         self.weapons_view.roast_toggled.connect(self._trigger_roast_mode)
+        self.writing_view = WritingStudioWidget()
+        self.writing_view.regenerate_requested.connect(self._send_user_message)
 
         # Map overlay index cleanly for every secondary workflow
         self.overlay_stack.addWidget(self.history_view)   # 0 GET INFORMATION / Chat History
@@ -409,6 +425,7 @@ class RocketMainWindow(QMainWindow):
         self.overlay_stack.addWidget(self.pc_view)        # 3 SYSTEM HARDWARE TELEMETRY
         self.overlay_stack.addWidget(self.settings_view)  # 4 SETTINGS
         self.overlay_stack.addWidget(self.weapons_view)   # 5 WEAPONS STATUS (Cyber Defense HUD)
+        self.overlay_stack.addWidget(self.writing_view)   # 6 UNIVERSAL WRITING STUDIO
 
         # Sub-navigation strip inside GET INFORMATION so user can switch History <-> Live PC Info easily
         self.info_switcher = QFrame()
@@ -592,6 +609,7 @@ class RocketMainWindow(QMainWindow):
             "manage_files": "MANAGE FILES — PERMISSION-CONTROLLED EXPLORER",
             "automate_tasks": "AUTOMATE TASKS — AUDIT LOG & MACROS",
             "settings": "ROCKET AI — SYSTEM & AI SETTINGS",
+            "writing": "ROCKET AI — UNIVERSAL WRITING STUDIO",
         }
         self.overlay_title_lbl.setText(titles.get(key, "COMMAND MODULE"))
         self.info_switcher.setVisible(key == "get_information")
@@ -607,6 +625,8 @@ class RocketMainWindow(QMainWindow):
             self.overlay_stack.setCurrentWidget(self.weapons_view)
         elif key == "settings":
             self.overlay_stack.setCurrentWidget(self.settings_view)
+        elif key == "writing":
+            self.overlay_stack.setCurrentWidget(self.writing_view)
         if self._interface_style == "holographic_desktop":
             self._overlay_for_holo = True
             self.root_stack.setCurrentIndex(1)
@@ -885,9 +905,23 @@ class RocketMainWindow(QMainWindow):
         self._broadcast_append("assistant", resp.text, tools=resp.used_tools)
         self._refresh_footer_and_header()
 
+        w_content = getattr(resp, "writing_content", "")
+        if w_content:
+            self.writing_view.set_document(
+                getattr(resp, "writing_title", "Writing Studio"),
+                getattr(resp, "writing_prompt", ""),
+                w_content,
+            )
+            self.open_command_overlay("writing")
+
         if self.config.settings.tts_enabled and self.tts.is_available and resp.text.strip():
             self._broadcast_status("Speaking", "Voice output active")
-            self.tts.speak(resp.text)
+            spoken_line = (
+                "Draft's ready in Writing Studio, boss. Edit, copy, or export whenever you're set."
+                if (w_content and len(w_content) > 260)
+                else resp.text
+            )
+            self.tts.speak(spoken_line)
             self._sync_voice_gate()
         elif resp.error:
             self._sync_voice_gate()

@@ -18,6 +18,11 @@ from core.memory import MemoryStore
 from core.personality import PersonalityEngine
 from core.reasoning import ReasoningEngine
 from core.vision_service import parse_vision_voice_command
+from core.writing import (
+    build_writing_system_instruction,
+    detect_writing_request,
+    generate_offline_writing_draft,
+)
 from tools.registry import ToolRegistry
 from voice.speech_to_text import clean_transcript_artifacts
 
@@ -33,6 +38,9 @@ class AIResponse:
     screenshot_path: str = ""
     cancelled: bool = False
     vision_action: str = ""  # "", "start", "stop", "pause", "resume"
+    writing_content: str = ""
+    writing_title: str = ""
+    writing_prompt: str = ""
 
 
 class AIEngine:
@@ -773,6 +781,7 @@ class AIEngine:
             ctx_parts.append(f"Previous search query: {c.previous_search_query}")
 
         vision_active = bool(self.vision_service and self.vision_service.is_active)
+        writing_req = detect_writing_request(user_text)
         user_mood = self.personality.detect_user_mood(user_text)
         system_prompt = self.personality.build_system_prompt(
             memories_summary=self.memory.format_memories_for_prompt(),
@@ -781,6 +790,8 @@ class AIEngine:
             vision_active=vision_active,
             user_mood=user_mood,
         )
+        if writing_req is not None:
+            system_prompt += build_writing_system_instruction(user_text)
 
         messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
         messages.extend(self._build_clean_llm_history(user_text))
@@ -820,6 +831,8 @@ class AIEngine:
             if search_allowed
             else [t for t in all_tools if t.get("function", {}).get("name") != "web_search"]
         )
+        if writing_req is not None and not search_allowed:
+            tool_schemas = []
         used_tools: list[str] = ["rocket_vision"] if vision_active else []
         screenshot_to_analyze: str = ""
         hint_key = f"{self.config.settings.api_provider}:{active_model}"
@@ -845,16 +858,20 @@ class AIEngine:
         for _round in range(max_rounds):
             if cancel_event and cancel_event.is_set():
                 return AIResponse(text="", used_tools=used_tools, online=True, cancelled=True)
+            call_kwargs: dict[str, Any] = {
+                "model": active_model,
+                "messages": messages,
+                "temperature": 0.75,
+                "max_tokens": 2200 if writing_req is not None else (550 if vision_active else 450),
+                **extra_kwargs,
+            }
+            if tool_schemas:
+                call_kwargs["tools"] = tool_schemas
+                call_kwargs["tool_choice"] = "auto"
             completion = self._create_chat_completion(
                 client,
                 cancel_event=cancel_event,
-                model=active_model,
-                messages=messages,
-                tools=tool_schemas,
-                tool_choice="auto",
-                temperature=0.75,
-                max_tokens=550 if vision_active else 450,
-                **extra_kwargs,
+                **call_kwargs,
             )
             if cancel_event and cancel_event.is_set():
                 return AIResponse(text="", used_tools=used_tools, online=True, cancelled=True)
@@ -863,6 +880,17 @@ class AIEngine:
 
             if not tool_calls:
                 final_text = (msg.content or "").strip() or "Done."
+                if writing_req is not None:
+                    w_title = f"{str(writing_req.get('kind', 'Document')).title()} Draft"
+                    return AIResponse(
+                        text=final_text,
+                        used_tools=used_tools + ["universal_writer"],
+                        online=True,
+                        screenshot_path=screenshot_to_analyze,
+                        writing_content=final_text,
+                        writing_title=w_title,
+                        writing_prompt=user_text,
+                    )
                 return AIResponse(
                     text=final_text,
                     used_tools=used_tools,
@@ -2122,6 +2150,18 @@ class AIEngine:
                 q = m_search.group(1).strip()
                 res = self.tools.web.search(q, open_in_browser=True)
                 return AIResponse(text=f"Opened web search for `{q}` in your browser.", used_tools=["web_search"], online=False)
+
+        # 10b. Offline Universal Writing draft template
+        if detect_writing_request(text) is not None:
+            w_title, w_draft = generate_offline_writing_draft(text)
+            return AIResponse(
+                text=w_draft,
+                used_tools=["universal_writer"],
+                online=False,
+                writing_content=w_draft,
+                writing_title=w_title,
+                writing_prompt=text,
+            )
 
         # 11. Casual greetings
         if any(g in low_clean for g in ("good morning", "hello", "hi", "hey")):

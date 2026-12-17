@@ -411,6 +411,99 @@ class RocketUISmokeTest(unittest.TestCase):
             widget.close()
         app.processEvents()
 
+    def test_universal_writing_and_studio_editor(self) -> None:
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from PySide6.QtWidgets import QApplication
+        from core.writing import detect_writing_request
+        from ui.writing_widget import WritingStudioWidget
+
+        app = QApplication.instance() or QApplication([])
+
+        # 1. Detector covers diverse writing genres and ignores PC/file commands
+        for q in (
+            "Rocket, write an email to my teacher asking for leave.",
+            "Write a story about a superhero.",
+            "Write this in simple English.",
+            "Draft a formal report on solar energy.",
+            "Write a short Instagram caption for my sunset photo.",
+        ):
+            self.assertIsNotNone(detect_writing_request(q), f"Should detect writing: {q}")
+        self.assertIsNone(detect_writing_request("open Chrome"))
+        self.assertIsNone(detect_writing_request("create a folder named Gaming"))
+
+        # 2. Offline draft & Online LLM Universal Writing mode (max_tokens=2200, no web_search)
+        tmp = Path(tempfile.mkdtemp(prefix="rocket_write_"))
+        try:
+            cfg = ConfigManager(app_root=tmp)
+            mem = MemoryStore(cfg.db_path)
+            conv = ConversationManager(mem)
+            pers = PersonalityEngine()
+            tools = ToolRegistry(cfg, mem)
+            ai = AIEngine(cfg, mem, conv, pers, tools)
+            tts = TextToSpeechEngine()
+            stt = SpeechToTextEngine(cfg)
+            wake = WakeWordListener(cfg, stt)
+
+            off = ai.process_message("Rocket, write an email to my teacher asking for leave.")
+            self.assertTrue(bool(off.writing_content))
+            self.assertIn("Dear Teacher", off.writing_content)
+            self.assertNotIn("web_search", off.used_tools)
+
+            # Online writing uses max_tokens=2200 & UNIVERSAL WRITING MODE
+            cfg.settings.api_provider = "openai"
+            cfg.set_api_key("sk-test-writing-123456")
+            captured_kwargs = {}
+
+            def fake_chat(_client, **kwargs):
+                captured_kwargs.update(kwargs)
+                return SimpleNamespace(
+                    choices=[
+                        SimpleNamespace(
+                            message=SimpleNamespace(
+                                content="Subject: Leave Request\n\nDear Teacher,\n\nPlease grant me leave tomorrow.\n\nSincerely,\n[Your Name]",
+                                tool_calls=[],
+                            )
+                        )
+                    ]
+                )
+
+            with patch.object(ai, "_create_chat_completion", side_effect=fake_chat):
+                on_resp = ai.process_message("Write a formal email to my teacher asking for leave.")
+            self.assertEqual(captured_kwargs.get("max_tokens"), 2200)
+            self.assertIn("UNIVERSAL WRITING MODE", captured_kwargs["messages"][0]["content"])
+            self.assertIn("Dear Teacher", on_resp.writing_content)
+
+            # 3. WritingStudioWidget: set_document, Select All, Copy, Regenerate, Export
+            win = RocketMainWindow(cfg, mem, conv, pers, tools, ai, tts, stt, wake)
+            win.show()
+            win.open_command_overlay("writing")
+            self.assertIs(win.overlay_stack.currentWidget(), win.writing_view)
+
+            ws: WritingStudioWidget = win.writing_view
+            ws.set_document("Leave Email", "Write a leave email", on_resp.writing_content)
+            self.assertIn("Dear Teacher", ws.editor.toPlainText())
+            ws.select_all_text()
+            ws.copy_text()
+            self.assertIn("Dear Teacher", app.clipboard().text())
+
+            regen_calls = []
+            ws.regenerate_requested.connect(lambda p: regen_calls.append(p))
+            ws.btn_shorter.click()
+            self.assertEqual(len(regen_calls), 1)
+            self.assertIn("short", regen_calls[0].lower())
+
+            out_file = tmp / "exported_email.txt"
+            self.assertTrue(ws.export_document(str(out_file)))
+            self.assertIn("Dear Teacher", out_file.read_text(encoding="utf-8"))
+
+            win.close()
+            tts.shutdown()
+            mem.close()
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+        app.processEvents()
+
 
 if __name__ == "__main__":
     unittest.main()
