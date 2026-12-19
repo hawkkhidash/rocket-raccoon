@@ -8,12 +8,14 @@ import threading
 import time
 import urllib.parse
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable
 
 from openai import APIConnectionError, APIStatusError, APITimeoutError, AuthenticationError, OpenAI
 
 from core.config import ConfigManager, PROVIDER_PRESETS
 from core.conversation import ConversationManager
+from core.math_engine import is_math_question
 from core.memory import MemoryStore
 from core.personality import PersonalityEngine
 from core.reasoning import ReasoningEngine
@@ -523,6 +525,99 @@ class AIEngine:
                 screenshot_path=shot_path,
             )
 
+    def analyze_math_image(self, image_path: str, question: str = "") -> AIResponse:
+        """Read and solve printed or handwritten mathematical questions from an image/screenshot."""
+        from PIL import Image
+
+        p = Path(image_path)
+        if not p.exists():
+            return AIResponse(text=f"Image not found: `{image_path}`", online=False, error="Image not found")
+
+        ocr_lines: list[str] = []
+        try:
+            with Image.open(p) as im:
+                ocr_res = self.tools.screen_inspector.ocr.recognize_image(im, redact=False)
+                if ocr_res.get("ok"):
+                    ocr_lines = [
+                        str(ln.get("text") or "").strip()
+                        for ln in (ocr_res.get("lines") or [])
+                        if str(ln.get("text") or "").strip()
+                    ]
+        except Exception:
+            ocr_lines = []
+
+        # If cloud vision AI is available, inspect image visually AND require solve_math verification
+        if self.config.has_api_credentials() and self._resolve_vision_model():
+            try:
+                data_uri = self.tools.screenshot.encode_image_for_vision(str(p))
+                vision_model = self._resolve_vision_model()
+                client = self._build_client()
+                ocr_hint = "\n".join(f"- {ln}" for ln in ocr_lines[:15])
+                prompt_text = (
+                    (question.strip() or "Read every mathematical question in this image and solve each one step by step.")
+                    + "\n\nMATHEMATICAL IMAGE RULES:\n"
+                    "- Read fractions, exponents, roots, brackets, and handwritten symbols carefully.\n"
+                    "- If multiple questions appear, solve every single one clearly.\n"
+                    "- NEVER invent missing numbers or symbols; if genuinely unreadable, ask the user to clarify.\n"
+                    "- Call `solve_math` to verify every computed answer.\n"
+                )
+                if ocr_hint:
+                    prompt_text += f"\nOCR extracted lines:\n{ocr_hint}"
+                sys_prompt = self.personality.build_system_prompt(
+                    memories_summary=self.memory.format_memories_for_prompt(),
+                    allowed_dirs=self.config.settings.allowed_directories,
+                )
+                completion = self._create_chat_completion(
+                    client,
+                    model=vision_model,
+                    messages=[
+                        {"role": "system", "content": sys_prompt},
+                        {
+                            "role": "user",
+                            "content": [
+                                {"type": "text", "text": prompt_text},
+                                {"type": "image_url", "image_url": {"url": data_uri}},
+                            ],
+                        },
+                    ],
+                    max_tokens=1400,
+                )
+                ans = (completion.choices[0].message.content or "").strip()
+                if ans:
+                    return AIResponse(text=ans, used_tools=["vision_analyze", "math_brain"], online=True)
+            except Exception:
+                pass
+
+        # Offline / OCR + MathBrain fallback for math images
+        solved_blocks: list[str] = []
+        for idx, line in enumerate(ocr_lines, start=1):
+            if is_math_question(line) or re.search(r"[\d+\-*/=^()]", line):
+                sol = self.tools.math_brain.solve(line)
+                if sol.ok:
+                    solved_blocks.append(f"### Question {idx}: `{line}`\n{sol.format_response(with_quip=False)}")
+
+        if solved_blocks:
+            return AIResponse(
+                text="Alright, I scanned that image and ran the math through my symbolic brain:\n\n" + "\n\n".join(solved_blocks),
+                used_tools=["ocr_math", "math_brain"],
+                online=False,
+            )
+        if ocr_lines:
+            return AIResponse(
+                text=(
+                    "I read the text from the image (`" + " | ".join(ocr_lines[:4]) + "`), "
+                    "but couldn't parse a complete equation cleanly. Could you clarify any unclear digits or symbols?"
+                ),
+                used_tools=["ocr_math"],
+                online=False,
+            )
+        return AIResponse(
+            text="That image was too unclear for me to read any numbers or equations reliably—try a sharper photo or type the question.",
+            used_tools=["ocr_math"],
+            online=False,
+            error="Unreadable math image",
+        )
+
     def _build_clean_llm_history(self, current_user_text: str) -> list[dict[str, str]]:
         """Ensure strict user/assistant alternation ending on a user turn (required by Gemini)."""
         with self._conv_lock:
@@ -792,6 +887,13 @@ class AIEngine:
         )
         if writing_req is not None:
             system_prompt += build_writing_system_instruction(user_text)
+        elif is_math_question(user_text):
+            system_prompt += (
+                "\nMATHEMATICAL REASONING MODE:\n"
+                "- Call `solve_math` to compute and verify algebraic, calculus, matrix, geometry, or arithmetic answers instead of guessing.\n"
+                "- Show clear step-by-step reasoning (identify formula/identity, substitute, simplify, verify) adapted to the user's level.\n"
+                "- Never invent missing numbers/symbols; if an image/question is genuinely unreadable, ask cleanly.\n"
+            )
 
         messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
         messages.extend(self._build_clean_llm_history(user_text))
@@ -1709,6 +1811,18 @@ class AIEngine:
         if win_resp is not None:
             return win_resp
 
+        # 0c. Deterministic Mathematical Brain (SymPy + NumPy verified step-by-step solver)
+        if is_math_question(text) and not any(k in low_clean for k in ("screen", "image", "photo", "picture")):
+            if status_callback:
+                status_callback("Solving & verifying math...")
+            m_sol = self.tools.math_brain.solve(text)
+            if m_sol.ok and m_sol.verified:
+                return AIResponse(
+                    text=m_sol.format_response(detail="auto"),
+                    used_tools=["math_brain"],
+                    online=online,
+                )
+
         # Quick natural status & personality banter (instant zero-latency)
         mood = self.personality.detect_user_mood(low_clean)
         if mood == "gratitude":
@@ -2162,6 +2276,16 @@ class AIEngine:
                 writing_title=w_title,
                 writing_prompt=text,
             )
+
+        # 10c. Offline Mathematical Brain
+        if is_math_question(text):
+            m_sol = self.tools.math_brain.solve(text)
+            if m_sol.ok:
+                return AIResponse(
+                    text=m_sol.format_response(detail="auto"),
+                    used_tools=["math_brain"],
+                    online=False,
+                )
 
         # 11. Casual greetings
         if any(g in low_clean for g in ("good morning", "hello", "hi", "hey")):

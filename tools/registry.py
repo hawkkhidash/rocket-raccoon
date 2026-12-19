@@ -6,6 +6,7 @@ import json
 from typing import Any
 
 from core.config import ConfigManager
+from core.math_engine import MathBrain
 from core.memory import MemoryStore
 from tools.app_control import AppController
 from tools.browser_control import BrowserController
@@ -27,6 +28,7 @@ class ToolRegistry:
         self.config = config
         self.memory = memory
         self.guard = PermissionGuard(config, memory)
+        self.math_brain = MathBrain()
         self.apps = AppController(self.guard, memory)
         self.windows = WindowController(self.guard)
         self.browser = BrowserController(self.guard, self.windows, self.apps)
@@ -712,6 +714,24 @@ class ToolRegistry:
                     "parameters": {"type": "object", "properties": {}},
                 },
             },
+            {
+                "type": "function",
+                "function": {
+                    "name": "solve_math",
+                    "description": (
+                        "Solve and verify any mathematical expression, equation, identity, factorisation, geometry, "
+                        "statistics, matrix, trigonometry, or calculus problem using SymPy + NumPy."
+                    ),
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "question": {"type": "string", "description": "The mathematical problem or expression to solve."},
+                            "detail": {"type": "string", "enum": ["auto", "short", "detailed"]},
+                        },
+                        "required": ["question"],
+                    },
+                },
+            },
         ]
 
     def execute_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -938,6 +958,20 @@ class ToolRegistry:
                 else:
                     snap = self.screen_inspector.build_snapshot(frame, run_ocr=True, redact=True)
                 return {"ok": True, "screen_context": snap.format_for_llm()}
+            if name == "solve_math":
+                q = str(args.get("question", ""))
+                det = str(args.get("detail", "auto"))
+                sol = self.math_brain.solve(q, detail=det)
+                return {
+                    "ok": sol.ok,
+                    "topic": sol.topic,
+                    "answer": sol.answer,
+                    "steps": sol.steps,
+                    "verified": sol.verified,
+                    "verification_note": sol.verification_note,
+                    "formatted": sol.format_response(detail=det, with_quip=False),
+                    "error": sol.error,
+                }
             return {"ok": False, "error": f"Unknown tool '{name}'."}
         except Exception as exc:
             self.guard.audit("tool_error", name, "error", str(exc))
