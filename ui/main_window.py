@@ -74,11 +74,12 @@ class _AIWorker(QThread):
     status_update = Signal(str)
     finished_response = Signal(object)
 
-    def __init__(self, ai: AIEngine, text: str, is_screen_look: bool = False) -> None:
+    def __init__(self, ai: AIEngine, text: str, is_screen_look: bool = False, attachments: list[str] | None = None) -> None:
         super().__init__()
         self.ai = ai
         self.text = text
         self.is_screen_look = is_screen_look
+        self.attachments = list(attachments or [])
         self.cancel_event = threading.Event()
         self.cancelled = False
 
@@ -94,6 +95,7 @@ class _AIWorker(QThread):
                 self.text,
                 status_callback=lambda s: self.status_update.emit(s),
                 cancel_event=self.cancel_event,
+                attachments=self.attachments or None,
             )
         if not self.cancelled and not self.cancel_event.is_set():
             self.finished_response.emit(resp)
@@ -827,14 +829,16 @@ class RocketMainWindow(QMainWindow):
             self._detached_workers.append(self._worker)
             self._worker = None
 
+        attachments = self.home_view.take_attachments()
         self.close_overlay()
         self.tools.web.reset_cancel()
         self.tts.stop()
-        self._broadcast_append("user", cleaned)
+        display_msg = cleaned if not attachments else f"{cleaned}\n[Attached: {', '.join(Path(a).name for a in attachments)}]"
+        self._broadcast_append("user", display_msg)
         self._broadcast_busy(True)
         self._broadcast_status("Thinking", "Processing request...")
 
-        worker = _AIWorker(self.ai_engine, cleaned, is_screen_look=False)
+        worker = _AIWorker(self.ai_engine, cleaned, is_screen_look=False, attachments=attachments)
         self._worker = worker
         self._sync_voice_gate()
         worker.status_update.connect(lambda s, w=worker: self._on_worker_status(w, s))

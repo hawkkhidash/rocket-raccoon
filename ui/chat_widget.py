@@ -3,10 +3,15 @@
 from __future__ import annotations
 
 import math
+from pathlib import Path
+import tempfile
+import time
 
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen, QPolygonF, QRadialGradient
 from PySide6.QtWidgets import (
+    QApplication,
+    QFileDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -275,6 +280,8 @@ class HomeChatWidget(QWidget):
         self._speaking = False
         self._listening = False
         self._quality = "balanced"
+        self._pending_attachments: list[str] = []
+        self.setAcceptDrops(True)
         self._build_ui()
 
         self._telemetry_timer = QTimer(self)
@@ -484,6 +491,7 @@ class HomeChatWidget(QWidget):
         self.input_box.setStyleSheet(
             "QLineEdit { background: transparent; border: none; color: #F4FAFF; font-size: 14px; font-weight: 500; }"
         )
+        self.input_box.installEventFilter(self)
         self.input_box.returnPressed.connect(self._on_send_clicked)
 
         self.vision_btn = RocketVisionButton()
@@ -516,10 +524,35 @@ class HomeChatWidget(QWidget):
         p_lay.addWidget(self.vision_btn)
         p_lay.addWidget(self.stop_btn)
         p_lay.addWidget(self.send_btn)
+        # Attachment preview chip bar (hidden until files/images are attached)
+        self.attachment_bar = QFrame()
+        self.attachment_bar.setStyleSheet(
+            "QFrame { background: rgba(4, 16, 34, 0.85); border: 1px solid rgba(0, 217, 255, 0.45); "
+            "border-radius: 10px; }"
+        )
+        self.attachment_lay = QHBoxLayout(self.attachment_bar)
+        self.attachment_lay.setContentsMargins(10, 4, 10, 4)
+        self.attachment_lay.setSpacing(6)
+        self.attachment_bar.setVisible(False)
+        center_col.addWidget(self.attachment_bar)
+
+        self.attach_btn = QPushButton("📎")
+        self.attach_btn.setFixedSize(40, 40)
+        self.attach_btn.setCursor(Qt.PointingHandCursor)
+        self.attach_btn.setToolTip("Attach Image, Document, Audio, or Video (or Drag & Drop / Ctrl+V)")
+        self.attach_btn.setStyleSheet(
+            "QPushButton { background-color: rgba(0, 217, 255, 0.14); border: 1.4px solid rgba(0, 217, 255, 0.65); "
+            "border-radius: 20px; color: #98EEFF; font-size: 16px; }"
+            "QPushButton:hover { background-color: rgba(0, 217, 255, 0.34); border-color: #FFFFFF; }"
+        )
+        self.attach_btn.clicked.connect(self._on_attach_clicked)
+
         self.input_pill.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         pill_row = QHBoxLayout()
         pill_row.setContentsMargins(0, 0, 0, 0)
+        pill_row.setSpacing(8)
         pill_row.addStretch(1)
+        pill_row.addWidget(self.attach_btn)
         pill_row.addWidget(self.input_pill, 16)
         pill_row.addStretch(1)
         center_col.addLayout(pill_row)
@@ -632,10 +665,88 @@ class HomeChatWidget(QWidget):
         self.orb.set_audio_level(level)
         self.listening_panel.set_audio_level(level)
 
+    def _on_attach_clicked(self) -> None:
+        files, _ = QFileDialog.getOpenFileNames(
+            self,
+            "Attach Files for Rocket",
+            "",
+            "All Supported (*.png *.jpg *.jpeg *.webp *.bmp *.gif *.pdf *.docx *.txt *.md *.csv *.xlsx *.pptx *.json *.py *.mp4 *.avi *.mkv *.mov *.wav *.mp3);;All Files (*)",
+        )
+        if files:
+            self.add_attachments(files)
+
+    def add_attachments(self, paths: list[str]) -> None:
+        for p in paths:
+            if p and p not in self._pending_attachments:
+                self._pending_attachments.append(p)
+        self._refresh_attachment_bar()
+
+    def remove_attachment(self, path: str) -> None:
+        self._pending_attachments = [p for p in self._pending_attachments if p != path]
+        self._refresh_attachment_bar()
+
+    def take_attachments(self) -> list[str]:
+        items = list(self._pending_attachments)
+        self._pending_attachments.clear()
+        self._refresh_attachment_bar()
+        return items
+
+    def _refresh_attachment_bar(self) -> None:
+        while self.attachment_lay.count():
+            item = self.attachment_lay.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+        if not self._pending_attachments:
+            self.attachment_bar.setVisible(False)
+            return
+        for p in self._pending_attachments:
+            chip = QPushButton(f"{Path(p).name}  ×")
+            chip.setCursor(Qt.PointingHandCursor)
+            chip.setStyleSheet(
+                "QPushButton { background: rgba(0, 217, 255, 0.16); border: 1px solid rgba(0, 217, 255, 0.55); "
+                "border-radius: 8px; color: #E8F6FF; font-size: 11px; padding: 2px 8px; }"
+                "QPushButton:hover { background: rgba(255, 48, 79, 0.35); border-color: #FF304F; }"
+            )
+            chip.clicked.connect(lambda _=False, fp=p: self.remove_attachment(fp))
+            self.attachment_lay.addWidget(chip)
+        self.attachment_lay.addStretch(1)
+        self.attachment_bar.setVisible(True)
+
+    def eventFilter(self, obj, event) -> bool:  # noqa: N802
+        if obj is self.input_box and event.type() == QEvent.Type.KeyPress:
+            if (event.modifiers() & Qt.KeyboardModifier.ControlModifier) and event.key() == Qt.Key.Key_V:
+                cb = QApplication.clipboard()
+                md = cb.mimeData()
+                if md is not None and md.hasImage():
+                    qimg = cb.image()
+                    if not qimg.isNull():
+                        tmp_path = Path(tempfile.gettempdir()) / f"rocket_paste_{int(time.time() * 1000)}.png"
+                        qimg.save(str(tmp_path), "PNG")
+                        self.add_attachments([str(tmp_path)])
+                        return True
+        return super().eventFilter(obj, event)
+
+    def dragEnterEvent(self, event) -> None:  # noqa: N802
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+        else:
+            super().dragEnterEvent(event)
+
+    def dropEvent(self, event) -> None:  # noqa: N802
+        urls = event.mimeData().urls()
+        paths = [u.toLocalFile() for u in urls if u.isLocalFile()]
+        if paths:
+            self.add_attachments(paths)
+            event.acceptProposedAction()
+        else:
+            super().dropEvent(event)
+
     def _on_send_clicked(self) -> None:
         text = self.input_box.text().strip()
-        if not text:
+        if not text and not self._pending_attachments:
             return
+        if not text and self._pending_attachments:
+            text = "Analyze the attached file(s)."
         self.input_box.clear()
         self.send_requested.emit(text)
 

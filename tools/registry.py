@@ -8,6 +8,7 @@ from typing import Any
 from core.config import ConfigManager
 from core.math_engine import MathBrain
 from core.memory import MemoryStore
+from core.specialised_brains import DataAnalysisBrain, ProgrammingBrain, ResearchEvaluator, ScienceBrain
 from tools.app_control import AppController
 from tools.browser_control import BrowserController
 from tools.desktop_control import DesktopAutomationController
@@ -29,6 +30,10 @@ class ToolRegistry:
         self.memory = memory
         self.guard = PermissionGuard(config, memory)
         self.math_brain = MathBrain()
+        self.science_brain = ScienceBrain()
+        self.programming_brain = ProgrammingBrain()
+        self.data_brain = DataAnalysisBrain()
+        self.research_eval = ResearchEvaluator()
         self.apps = AppController(self.guard, memory)
         self.windows = WindowController(self.guard)
         self.browser = BrowserController(self.guard, self.windows, self.apps)
@@ -717,6 +722,42 @@ class ToolRegistry:
             {
                 "type": "function",
                 "function": {
+                    "name": "solve_science",
+                    "description": "Solve deterministic Physics or Chemistry calculations (kinetic energy, Newton's law, Ohm's law, molar mass, pH) with SI units.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"query": {"type": "string"}},
+                        "required": ["query"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "run_python_sandbox",
+                    "description": "Execute pure Python code in an isolated, restricted sandbox (no filesystem/network/subprocess access) to test algorithms or compute results.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"code": {"type": "string"}},
+                        "required": ["code"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "analyze_dataset",
+                    "description": "Analyze a CSV or JSON dataset for summary statistics, missing values, correlations, trend slopes, outliers, and generate a bar chart.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"path": {"type": "string"}},
+                        "required": ["path"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
                     "name": "solve_math",
                     "description": (
                         "Solve and verify any mathematical expression, equation, identity, factorisation, geometry, "
@@ -958,6 +999,15 @@ class ToolRegistry:
                 else:
                     snap = self.screen_inspector.build_snapshot(frame, run_ocr=True, redact=True)
                 return {"ok": True, "screen_context": snap.format_for_llm()}
+            if name == "solve_science":
+                return self.science_brain.solve(str(args.get("query", "")))
+            if name == "run_python_sandbox":
+                return self.programming_brain.run_python_sandbox(str(args.get("code", "")))
+            if name == "analyze_dataset":
+                return self.data_brain.analyze_file(
+                    str(args.get("path", "")),
+                    chart_out_dir=self.config.screenshots_dir,
+                )
             if name == "solve_math":
                 q = str(args.get("question", ""))
                 det = str(args.get("detail", "auto"))

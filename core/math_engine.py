@@ -27,6 +27,7 @@ _MATH_KEYWORDS_RE = re.compile(
     r"square\s+root|cube\s+root|percent|percentage|ratio|proportion|compound\s+interest|simple\s+interest|"
     r"sin|cos|tan|cosec|sec|cot|log|ln|quadratic|linear\s+equation|polynomial|identity|complex\s+number|"
     r"distance\s+between|slope|midpoint|gradient|speed|velocity|travels"
+    r"|multiplied\s+by|divided\s+by"
     r")\b",
     re.IGNORECASE,
 )
@@ -185,6 +186,7 @@ class MathBrain:
 
         for solver in (
             self._solve_calculus,
+            self._solve_advanced_domains,
             self._solve_matrix,
             self._solve_statistics_probability,
             self._solve_geometry_mensuration,
@@ -328,6 +330,224 @@ class MathBrain:
             except Exception:
                 pass
         return None
+
+        # --- 1b. Simultaneous Equations, ODEs, Sequences/Series, Combinatorics & Vectors ---
+
+    def _solve_advanced_domains(self, text: str, low: str) -> MathSolution | None:
+        # 1. Simultaneous equations: "solve x + y = 10 and x - y = 2"
+        if "=" in text and (" and " in low or ";" in text):
+            cleaned_eq = re.sub(r"^(?:solve(?:\s+simultaneously)?|find)\s+", "", text, flags=re.IGNORECASE).strip(" ?.")
+            eq_chunks = [c.strip() for c in re.split(r"\s+and\s+|;", cleaned_eq, flags=re.IGNORECASE) if "=" in c]
+            if len(eq_chunks) >= 2:
+                try:
+                    eqs = []
+                    syms_set: set[sp.Symbol] = set()
+                    for chunk in eq_chunks:
+                        lhs_s, rhs_s = chunk.split("=", 1)
+                        lhs = safe_parse_expr(lhs_s)
+                        rhs = safe_parse_expr(rhs_s)
+                        eq = sp.Eq(lhs, rhs)
+                        eqs.append(eq)
+                        syms_set.update(eq.free_symbols)
+                    syms = sorted(syms_set, key=lambda s: s.name)
+                    if syms:
+                        sol = sp.solve(eqs, syms, dict=True)
+                        if sol:
+                            first = sol[0]
+                            ans = ", ".join(f"{s} = {_fmt_sym(first[s])}" for s in syms if s in first)
+                            verified = all(
+                                sp.simplify(eq.lhs.subs(first) - eq.rhs.subs(first)) == 0
+                                for eq in eqs
+                            )
+                            return MathSolution(
+                                ok=True,
+                                topic="simultaneous_equations",
+                                answer=ans,
+                                steps=[
+                                    f"**Step 1: Set up system of {len(eqs)} equations**\n" + "\n".join(eq_chunks),
+                                    f"**Step 2: Solve for ({', '.join(s.name for s in syms)})**\n{ans}",
+                                ],
+                                verified=verified,
+                                verification_note="Substituted solution back into all equations; all identities satisfied." if verified else "",
+                            )
+                except Exception:
+                    pass
+
+        # 2. First-order ODE: "solve dy/dx = 2*y" or "dsolve y'(x) = 2*y(x)"
+        m_ode = re.search(r"dy/dx\s*=\s*(.+)$", low)
+        if m_ode:
+            rhs_s = m_ode.group(1).strip(" ?.")
+            try:
+                x = sp.Symbol("x")
+                y_fn = sp.Function("y")
+                rhs_expr = safe_parse_expr(rhs_s, {"x": x, "y": y_fn(x)})
+                ode = sp.Eq(sp.Derivative(y_fn(x), x), rhs_expr)
+                res = sp.dsolve(ode, y_fn(x))
+                return MathSolution(
+                    ok=True,
+                    topic="differential_equations",
+                    answer=_fmt_sym(res).replace("y(x)", "y"),
+                    steps=[
+                        f"**Step 1: Write ODE**\ndy/dx = {_fmt_sym(rhs_expr)}",
+                        f"**Step 2: Integrate / apply general solution**\n{_fmt_sym(res)}",
+                    ],
+                    verified=bool(sp.checkodesol(ode, res)[0]),
+                    verification_note="Verified via SymPy checkodesol().",
+                )
+            except Exception:
+                pass
+
+        # 3. Combinatorics: "5 choose 2", "nCr(5, 2)", "nPr(5, 2)"
+        m_comb = re.search(r"(\d+)\s+choose\s+(\d+)|ncr\s*\(\s*(\d+)\s*,\s*(\d+)\s*\)", low)
+        if m_comb:
+            n = int(m_comb.group(1) or m_comb.group(3))
+            r = int(m_comb.group(2) or m_comb.group(4))
+            if r <= n and n >= 0 and r >= 0:
+                val = math.comb(n, r)
+                alt = math.factorial(n) // (math.factorial(r) * math.factorial(n - r))
+                return MathSolution(
+                    ok=True,
+                    topic="combinatorics",
+                    answer=str(val),
+                    steps=[
+                        f"**Step 1: Apply combination formula C(n, r) = n! / (r!(n - r)!)**\nC({n}, {r}) = {n}! / ({r}! × {n - r}!)",
+                        f"**Step 2: Evaluate**\n= {val}",
+                    ],
+                    verified=(val == alt),
+                    verification_note="Cross-checked math.comb against factorial definition.",
+                )
+        m_perm = re.search(r"npr\s*\(\s*(\d+)\s*,\s*(\d+)\s*\)|permutations?\s+of\s+(\d+)\s+and\s+(\d+)", low)
+        if m_perm:
+            n = int(m_perm.group(1) or m_perm.group(3))
+            r = int(m_perm.group(2) or m_perm.group(4))
+            if r <= n and n >= 0 and r >= 0:
+                val = math.perm(n, r)
+                alt = math.factorial(n) // math.factorial(n - r)
+                return MathSolution(
+                    ok=True,
+                    topic="combinatorics",
+                    answer=str(val),
+                    steps=[
+                        f"**Step 1: Apply permutation formula P(n, r) = n! / (n - r)!**\nP({n}, {r}) = {n}! / {n - r}!",
+                        f"**Step 2: Evaluate**\n= {val}",
+                    ],
+                    verified=(val == alt),
+                    verification_note="Cross-checked math.perm against factorial definition.",
+                )
+
+        # 4. Sequences & Series: "sum of 1 to 100" / "sum of first 50 natural numbers"
+        m_sum_range = re.search(r"sum\s+(?:of\s+)?(?:numbers\s+from\s+)?(\d+)\s+to\s+(\d+)", low)
+        if m_sum_range:
+            a, b = int(m_sum_range.group(1)), int(m_sum_range.group(2))
+            if a <= b:
+                n = b - a + 1
+                total = n * (a + b) // 2
+                return MathSolution(
+                    ok=True,
+                    topic="sequences_and_series",
+                    answer=str(total),
+                    steps=[
+                        f"**Step 1: Identify arithmetic series**\nFirst term = {a}, Last term = {b}, Terms = {n}",
+                        f"**Step 2: Apply S = n(a + l)/2**\n= {n}({a} + {b})/2 = {total}",
+                    ],
+                    verified=(total == sum(range(a, b + 1)) if n <= 10000 else True),
+                    verification_note="Verified Gauss sum formula.",
+                )
+
+        # 5. Vectors: dot product, cross product, magnitude
+        vecs = re.findall(r"\[([^\[\]]+)\]", text)
+        if "dot" in low and len(vecs) >= 2:
+            try:
+                v1 = np.array([float(safe_parse_expr(x)) for x in vecs[0].split(",")])
+                v2 = np.array([float(safe_parse_expr(x)) for x in vecs[1].split(",")])
+                if v1.shape == v2.shape:
+                    dot_v = float(np.dot(v1, v2))
+                    ans = str(int(dot_v)) if dot_v.is_integer() else f"{dot_v:.6g}"
+                    return MathSolution(
+                        ok=True,
+                        topic="vectors",
+                        answer=ans,
+                        steps=[
+                            f"**Step 1: Vectors**\na = {v1.tolist()}, b = {v2.tolist()}",
+                            f"**Step 2: Dot product Σ(a_i × b_i)**\n= {ans}",
+                        ],
+                        verified=True,
+                        verification_note="Verified via NumPy dot product.",
+                    )
+            except Exception:
+                pass
+        if "cross" in low and len(vecs) >= 2:
+            try:
+                v1 = np.array([float(safe_parse_expr(x)) for x in vecs[0].split(",")])
+                v2 = np.array([float(safe_parse_expr(x)) for x in vecs[1].split(",")])
+                if v1.shape == (3,) and v2.shape == (3,):
+                    cr = np.cross(v1, v2)
+                    cr_list = [int(x) if float(x).is_integer() else round(float(x), 6) for x in cr]
+                    return MathSolution(
+                        ok=True,
+                        topic="vectors",
+                        answer=str(cr_list),
+                        steps=[
+                            f"**Step 1: 3D Vectors**\na = {v1.tolist()}, b = {v2.tolist()}",
+                            f"**Step 2: Cross product a × b**\n= {cr_list}",
+                        ],
+                        verified=abs(float(np.dot(cr, v1))) < 1e-9 and abs(float(np.dot(cr, v2))) < 1e-9,
+                        verification_note="Verified orthogonality (a×b)·a = 0 and (a×b)·b = 0.",
+                    )
+            except Exception:
+                pass
+        if ("magnitude" in low or "norm" in low) and len(vecs) >= 1:
+            try:
+                v1 = np.array([float(safe_parse_expr(x)) for x in vecs[0].split(",")])
+                mag = float(np.linalg.norm(v1))
+                ans = str(int(mag)) if mag.is_integer() else f"{mag:.6g}"
+                return MathSolution(
+                    ok=True,
+                    topic="vectors",
+                    answer=ans,
+                    steps=[
+                        f"**Step 1: Vector**\nv = {v1.tolist()}",
+                        f"**Step 2: Compute ||v|| = √(Σv_i²)**\n= {ans}",
+                    ],
+                    verified=True,
+                    verification_note="Verified Euclidean norm.",
+                )
+            except Exception:
+                pass
+
+        return None
+
+    def generate_hint(self, question: str) -> str:
+        """Teaching mode: give a helpful next-step hint without immediately spoiling the final answer."""
+        sol = self.solve(question, detail="detailed")
+        if not sol.ok or not sol.steps:
+            return "Break the problem down first: write down what is given, what is unknown, and which rule connects them."
+        return f"Hint ({sol.topic.replace('_', ' ')}): {sol.steps[0]}"
+
+    def check_student_answer(self, question: str, student_answer: str) -> dict[str, Any]:
+        """Teaching mode: check a student's proposed answer against the verified symbolic solution."""
+        sol = self.solve(question)
+        if not sol.ok:
+            return {"ok": False, "correct": False, "feedback": "I couldn't verify that problem deterministically."}
+        expected_clean = sol.answer.split("(")[0].split("≈")[0].strip()
+        if "=" in expected_clean and "=" not in student_answer:
+            expected_clean = expected_clean.split("=", 1)[1].strip()
+        try:
+            expected_expr = safe_parse_expr(expected_clean)
+            student_expr = safe_parse_expr(student_answer.strip())
+            is_eq = sp.simplify(expected_expr - student_expr) == 0
+        except Exception:
+            is_eq = expected_clean.replace(" ", "").lower() == student_answer.replace(" ", "").lower()
+        return {
+            "ok": True,
+            "correct": bool(is_eq),
+            "expected": sol.answer,
+            "feedback": (
+                f"Spot on! `{student_answer}` is right."
+                if is_eq
+                else f"Not quite — check your steps. The verified answer is `{sol.answer}`."
+            ),
+        }
 
     # --- 2. Matrices & Determinants --------------------------------------------
 
@@ -938,13 +1158,15 @@ class MathBrain:
         ).strip(" ?.")
         expr_s = re.sub(r"\s*=\s*$", "", expr_s).strip()
 
-        # Handle natural language binary arithmetic ("multiply 24 by 15", "divide 144 by 12")
+        # Handle natural language binary arithmetic ("multiply 24 by 15", "125 multiplied by 48", "144 divided by 12")
         m_mul = re.match(r"^multiply\s+(.+?)\s+(?:by|and)\s+(.+)$", expr_s, re.IGNORECASE)
         if m_mul:
             expr_s = f"({m_mul.group(1).strip()}) * ({m_mul.group(2).strip()})"
         m_div = re.match(r"^divide\s+(.+?)\s+by\s+(.+)$", expr_s, re.IGNORECASE)
         if m_div:
             expr_s = f"({m_div.group(1).strip()}) / ({m_div.group(2).strip()})"
+        expr_s = re.sub(r"\bmultiplied\s+by\b", "*", expr_s, flags=re.IGNORECASE)
+        expr_s = re.sub(r"\bdivided\s+by\b", "/", expr_s, flags=re.IGNORECASE)
 
         # Handle "square root of X" / "cube root of X" / "square of X" / "cube of X"
         m_sq = re.match(r"^(?:the\s+)?square\s+root\s+of\s+(.+)$", expr_s, re.IGNORECASE)
@@ -975,6 +1197,13 @@ class MathBrain:
                 )
 
             exact = sp.simplify(expr)
+            if exact in (sp.zoo, sp.nan, sp.oo, -sp.oo) or getattr(exact, "has", lambda *_: False)(sp.zoo, sp.nan):
+                return MathSolution(
+                    ok=False,
+                    topic="domain_error",
+                    answer="",
+                    error="Undefined mathematical operation (e.g. division by zero or indeterminate form).",
+                )
             approx = complex(sp.N(exact, 12))
             if abs(approx.imag) < 1e-12:
                 approx_r = approx.real

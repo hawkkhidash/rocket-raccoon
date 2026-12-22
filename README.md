@@ -31,7 +31,18 @@ Designed to run smoothly on standard Windows 10/11 laptops (e.g., Intel Core i5 
 
 ---
 
-## Quick Installation (Windows 10/11)
+## Download Windows Setup (Easiest — No Python Required)
+
+Download and run the standalone Windows 10/11 installer:
+
+- **[Download RocketRaccoon-Setup.exe (Latest Release)](https://github.com/hawkkhidash/rocket-raccoon/releases/latest/download/RocketRaccoon-Setup.exe)**
+- View all releases: [GitHub Releases](https://github.com/hawkkhidash/rocket-raccoon/releases)
+
+> The setup wizard installs cleanly into `%LOCALAPPDATA%\RocketRaccoon` (no admin prompt needed), creates Start Menu & optional Desktop shortcuts, and includes a standard Windows uninstaller.
+
+---
+
+## Quick Installation from Source (Windows 10/11)
 
 ### Option 1: Automated Setup Script (Recommended)
 1. Open PowerShell in the `rocket_racoon` folder and run:

@@ -15,7 +15,15 @@ from openai import APIConnectionError, APIStatusError, APITimeoutError, Authenti
 
 from core.config import ConfigManager, PROVIDER_PRESETS
 from core.conversation import ConversationManager
+from core.intelligence_core import AttachmentInfo, IntentAnalysis, RocketIntelligenceCore
 from core.math_engine import is_math_question
+from core.multimodal import (
+    AudioProcessor,
+    DocumentProcessor,
+    ImageProcessor,
+    VideoProcessor,
+    classify_attachment,
+)
 from core.memory import MemoryStore
 from core.personality import PersonalityEngine
 from core.reasoning import ReasoningEngine
@@ -65,6 +73,14 @@ class AIEngine:
         self.tools = tools
         self.vision_service = vision_service
         self.reasoning = ReasoningEngine(self.memory, self.tools)
+        self.ric = RocketIntelligenceCore(tool_registry=self.tools)
+        self.last_ric_analysis: IntentAnalysis | None = None
+        self.image_proc = ImageProcessor()
+        self.doc_proc = DocumentProcessor()
+        self.video_proc = VideoProcessor()
+        self.audio_proc = AudioProcessor()
+        self._recent_image_paths: list[str] = []
+        self._recent_doc_paths: list[str] = []
         self.last_connection_ok: bool = config.has_api_credentials()
         self.last_status_message: str = (
             "Ready" if self.last_connection_ok else "Offline (API key not configured)"
@@ -329,11 +345,14 @@ class AIEngine:
         user_text: str,
         status_callback: Callable[[str], None] | None = None,
         cancel_event: threading.Event | None = None,
+        attachments: list[str] | None = None,
     ) -> AIResponse:
-        """Process a user prompt with self-correction, contextual reasoning, fast routing, or cloud AI."""
+        """Process a user prompt with self-correction, contextual reasoning, multimodal routing, or cloud AI."""
         cleaned = clean_transcript_artifacts((user_text or "").strip())
-        if not cleaned:
+        if not cleaned and not attachments:
             return AIResponse(text="Say something first, boss. I'm good, not psychic.", online=self.last_connection_ok)
+        if not cleaned and attachments:
+            cleaned = "Analyze the attached file(s)."
 
         with self._conv_lock:
             self.conversation.append_user_message(cleaned)
@@ -344,7 +363,35 @@ class AIEngine:
         if corr.changed and corr.heard_fragment and corr.resolved_fragment:
             self.reasoning.ctx.last_corrected_target = (corr.heard_fragment, corr.resolved_fragment)
 
+        att_infos: list[AttachmentInfo] = [classify_attachment(p) for p in (attachments or [])]
         has_creds = self.config.has_api_credentials()
+        self.last_ric_analysis = self.ric.analyze_input(
+            effective_text,
+            provider=self.config.settings.api_provider,
+            configured_model=self.config.settings.model,
+            vision_override=self.config.settings.vision_model,
+            attachments=att_infos,
+        )
+
+        # Multimodal attachment pipeline (images, video, audio, documents, or image follow-up)
+        if att_infos or (
+            self._recent_image_paths
+            and self.last_ric_analysis.refers_to_previous
+            and any(k in effective_text.lower() for k in ("image", "photo", "picture", "it", "that", "this", "what does it", "is it"))
+            and not self._try_fast_local_command(effective_text, online=has_creds)
+        ):
+            use_atts = att_infos or [classify_attachment(p) for p in self._recent_image_paths]
+            mm_resp = self._process_multimodal_attachments(
+                effective_text,
+                use_atts,
+                status_callback=status_callback,
+                cancel_event=cancel_event,
+            )
+            if mm_resp is not None:
+                if not (cancel_event and cancel_event.is_set()):
+                    with self._conv_lock:
+                        self.conversation.append_assistant_message(mm_resp.text)
+                return mm_resp
 
         # 0. Rocket Vision live lifecycle voice/text commands
         vision_cmd = parse_vision_voice_command(effective_text)
@@ -403,9 +450,17 @@ class AIEngine:
             return resp
 
         try:
-            resp = self._run_llm_loop(effective_text, status_callback=status_callback, cancel_event=cancel_event)
+            resp = self._run_llm_loop(
+                effective_text,
+                status_callback=status_callback,
+                cancel_event=cancel_event,
+                ric_analysis=self.last_ric_analysis,
+            )
             if resp.cancelled or (cancel_event and cancel_event.is_set()):
                 return AIResponse(text="", online=self.last_connection_ok, cancelled=True)
+            val = self.ric.validate_response(effective_text, resp.text, used_tools=resp.used_tools)
+            if not val.valid and val.issues:
+                self.config.logger.warning("RIC ResponseValidator flagged: %s", "; ".join(val.issues))
             self.last_connection_ok = True
             self.last_status_message = f"Online ({self.config.settings.model})"
             self.reasoning.update_from_result(cleaned, effective_text, resp.used_tools, {"ok": not bool(resp.error)})
@@ -524,6 +579,237 @@ class AIEngine:
                 error=str(exc),
                 screenshot_path=shot_path,
             )
+
+    def _process_multimodal_attachments(
+        self,
+        question: str,
+        attachments: list[AttachmentInfo],
+        status_callback: Callable[[str], None] | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> AIResponse | None:
+        """Process images, multi-image comparison, videos, audio, and documents through RIC."""
+        images = [a for a in attachments if a.kind == "image"]
+        videos = [a for a in attachments if a.kind == "video"]
+        audios = [a for a in attachments if a.kind == "audio"]
+        docs = [a for a in attachments if a.kind in ("document", "data")]
+        has_creds = self.config.has_api_credentials()
+        vision_model = self._resolve_vision_model()
+
+        if images:
+            self._recent_image_paths = [a.path for a in images]
+            # Multiple image comparison
+            if len(images) >= 2:
+                if status_callback:
+                    status_callback("Comparing images...")
+                cmp = self.image_proc.compare(images[0].path, images[1].path)
+                if not cmp.get("ok"):
+                    return AIResponse(text=str(cmp.get("error")), used_tools=["image_compare"], online=False)
+                if has_creds and vision_model:
+                    try:
+                        client = self._build_client()
+                        completion = self._create_chat_completion(
+                            client,
+                            cancel_event=cancel_event,
+                            model=vision_model,
+                            messages=[
+                                {"role": "system", "content": self.personality.build_system_prompt()},
+                                {
+                                    "role": "user",
+                                    "content": [
+                                        {
+                                            "type": "text",
+                                            "text": (
+                                                f"{question}\n\n[Measured pixel diff: {cmp['difference_percent']}%, "
+                                                f"most changed region: {cmp['most_changed_region']}]"
+                                            ),
+                                        },
+                                        {"type": "image_url", "image_url": {"url": cmp["data_uri_a"]}},
+                                        {"type": "image_url", "image_url": {"url": cmp["data_uri_b"]}},
+                                    ],
+                                },
+                            ],
+                            max_tokens=1000,
+                        )
+                        ans = (completion.choices[0].message.content or "").strip()
+                        if ans:
+                            return AIResponse(text=ans, used_tools=["vision_compare"], online=True)
+                    except Exception:
+                        pass
+                status_txt = "identical" if cmp["identical"] else f"~{cmp['difference_percent']}% different (strongest change in {cmp['most_changed_region']})"
+                return AIResponse(
+                    text=(
+                        f"Compared both images (`{Path(images[0].path).name}` {cmp['size_a']} vs "
+                        f"`{Path(images[1].path).name}` {cmp['size_b']}): they are **{status_txt}**."
+                    ),
+                    used_tools=["image_compare"],
+                    online=False,
+                )
+
+            # Single image: check if math question or math OCR
+            img_info = self.image_proc.inspect(images[0].path, ocr_engine=self.tools.screen_inspector.ocr)
+            if not img_info.ok:
+                return AIResponse(text=img_info.error, used_tools=["image_inspect"], online=False)
+            ocr_blob = " ".join(img_info.ocr_lines)
+            if is_math_question(question) or (ocr_blob and is_math_question(ocr_blob)):
+                return self.analyze_math_image(images[0].path, question)
+            if has_creds and vision_model:
+                try:
+                    if status_callback:
+                        status_callback("Analyzing image...")
+                    client = self._build_client()
+                    prompt = question
+                    if img_info.ocr_lines:
+                        prompt += "\n\nOCR text detected:\n" + "\n".join(img_info.ocr_lines[:20])
+                    completion = self._create_chat_completion(
+                        client,
+                        cancel_event=cancel_event,
+                        model=vision_model,
+                        messages=[
+                            {"role": "system", "content": self.personality.build_system_prompt()},
+                            {
+                                "role": "user",
+                                "content": [
+                                    {"type": "text", "text": prompt},
+                                    {"type": "image_url", "image_url": {"url": img_info.data_uri}},
+                                ],
+                            },
+                        ],
+                        max_tokens=1100,
+                    )
+                    ans = (completion.choices[0].message.content or "").strip()
+                    if ans:
+                        return AIResponse(text=ans, used_tools=["vision_analyze"], online=True)
+                except Exception:
+                    pass
+            ocr_summary = "\n".join(img_info.ocr_lines[:10]) if img_info.ocr_lines else "No readable text detected via offline OCR."
+            return AIResponse(
+                text=(
+                    f"Inspected `{Path(images[0].path).name}` ({img_info.width}x{img_info.height} {img_info.format_name}). "
+                    f"Cloud vision is currently offline; offline OCR found:\n{ocr_summary}"
+                ),
+                used_tools=["image_inspect", "ocr"],
+                online=False,
+            )
+
+        if docs:
+            self._recent_doc_paths = [a.path for a in docs]
+            # If dataset (.csv/.json) and analysis requested, run DataAnalysisBrain directly
+            data_atts = [a for a in docs if a.kind == "data" and Path(a.path).suffix.lower() in (".csv", ".json")]
+            if data_atts and any(k in question.lower() for k in ("analyze", "analyse", "stats", "statistics", "correlation", "outlier", "trend", "chart", "summary")):
+                d_res = self.tools.data_brain.analyze_file(data_atts[0].path, chart_out_dir=self.config.screenshots_dir)
+                if d_res.get("ok"):
+                    return AIResponse(
+                        text=(
+                            f"Dataset `{Path(data_atts[0].path).name}` ({d_res['rows']} rows, columns: {', '.join(d_res['columns'])}):\n"
+                            f"- Numeric stats: {d_res['numeric_stats']}\n"
+                            f"- Correlations: {d_res['correlations']}\n"
+                            f"- Note: {d_res['note']}"
+                            + (f"\n- Chart saved: `{d_res['chart_path']}`" if d_res.get("chart_path") else "")
+                        ),
+                        used_tools=["data_analysis"],
+                        online=False,
+                    )
+            if status_callback:
+                status_callback("Reading document(s)...")
+            doc_contexts: list[str] = []
+            for d in docs:
+                parsed = self.doc_proc.parse(d.path)
+                if not parsed.ok:
+                    doc_contexts.append(f"File `{Path(d.path).name}` error: {parsed.error}")
+                    continue
+                chunks = self.doc_proc.retrieve_relevant_chunks(parsed, question, top_k=5)
+                cited = "\n\n".join(f"[{Path(d.path).name} — {c['label']}]\n{c['text']}" for c in chunks)
+                doc_contexts.append(cited or f"[{Path(d.path).name}] (No extractable text)")
+            joined_ctx = "\n\n---\n\n".join(doc_contexts)
+            if has_creds:
+                try:
+                    client = self._build_client()
+                    completion = self._create_chat_completion(
+                        client,
+                        cancel_event=cancel_event,
+                        model=self.config.settings.model,
+                        messages=[
+                            {
+                                "role": "system",
+                                "content": self.personality.build_system_prompt()
+                                + "\nCite exact page/slide/sheet labels from the retrieved document excerpts.",
+                            },
+                            {"role": "user", "content": f"{question}\n\nRETRIEVED DOCUMENT EXCERPTS:\n{joined_ctx}"},
+                        ],
+                        max_tokens=1300,
+                    )
+                    ans = (completion.choices[0].message.content or "").strip()
+                    if ans:
+                        return AIResponse(text=ans, used_tools=["document_retrieval"], online=True)
+                except Exception:
+                    pass
+            return AIResponse(
+                text=f"Extracted relevant document sections:\n\n{joined_ctx[:2400]}",
+                used_tools=["document_retrieval"],
+                online=False,
+            )
+
+        if videos:
+            if status_callback:
+                status_callback("Sampling video frames...")
+            vres = self.video_proc.analyze(videos[0].path, max_frames=5)
+            if not vres.get("ok"):
+                return AIResponse(text=str(vres.get("error")), used_tools=["video_analyze"], online=False)
+            if has_creds and vision_model:
+                try:
+                    client = self._build_client()
+                    content: list[dict[str, Any]] = [
+                        {
+                            "type": "text",
+                            "text": f"{question}\n\nSampled {len(vres['frames'])} video frames in chronological order (duration ~{vres['duration_sec']}s):",
+                        }
+                    ]
+                    for fr in vres["frames"]:
+                        content.append({"type": "text", "text": f"Timestamp {fr['timestamp_sec']}s:"})
+                        content.append({"type": "image_url", "image_url": {"url": fr["data_uri"]}})
+                    completion = self._create_chat_completion(
+                        client,
+                        cancel_event=cancel_event,
+                        model=vision_model,
+                        messages=[
+                            {"role": "system", "content": self.personality.build_system_prompt()},
+                            {"role": "user", "content": content},
+                        ],
+                        max_tokens=1200,
+                    )
+                    ans = (completion.choices[0].message.content or "").strip()
+                    if ans:
+                        return AIResponse(text=ans, used_tools=["video_analyze"], online=True)
+                except Exception:
+                    pass
+            ts_list = ", ".join(f"{fr['timestamp_sec']}s" for fr in vres["frames"])
+            return AIResponse(
+                text=f"Sampled {len(vres['frames'])} keyframes via {vres['method']} at timestamps [{ts_list}] (duration ~{vres['duration_sec']}s). Enable a Vision API key to describe the visual scenes.",
+                used_tools=["video_analyze"],
+                online=False,
+            )
+
+        if audios:
+            if status_callback:
+                status_callback("Processing audio...")
+            model_dir = self.config.resolve_vosk_model_dir()
+            ares = self.audio_proc.transcribe(audios[0].path, vosk_model_path=model_dir)
+            if not ares.get("ok"):
+                return AIResponse(text=str(ares.get("error")), used_tools=["audio_transcribe"], online=False)
+            transcript = ares.get("transcript", "")
+            if transcript:
+                return AIResponse(
+                    text=f"Audio ({ares['duration_sec']}s, {ares['sample_rate']}Hz) transcript:\n\"{transcript}\"",
+                    used_tools=["audio_transcribe"],
+                    online=False,
+                )
+            return AIResponse(
+                text=f"Read audio file ({ares['duration_sec']}s, {ares['sample_rate']}Hz, {ares['channels']} ch). No offline Vosk speech model or spoken words detected.",
+                used_tools=["audio_transcribe"],
+                online=False,
+            )
+
+        return None
 
     def analyze_math_image(self, image_path: str, question: str = "") -> AIResponse:
         """Read and solve printed or handwritten mathematical questions from an image/screenshot."""
@@ -861,6 +1147,7 @@ class AIEngine:
         user_text: str,
         status_callback: Callable[[str], None] | None = None,
         cancel_event: threading.Event | None = None,
+        ric_analysis: IntentAnalysis | None = None,
     ) -> AIResponse:
         client = self._build_client()
         self.personality.set_sarcasm_level(self.config.settings.sarcasm_level)
@@ -878,8 +1165,9 @@ class AIEngine:
         vision_active = bool(self.vision_service and self.vision_service.is_active)
         writing_req = detect_writing_request(user_text)
         user_mood = self.personality.detect_user_mood(user_text)
+        rel_mem = self.memory.format_relevant_memories_for_prompt(user_text, limit=10)
         system_prompt = self.personality.build_system_prompt(
-            memories_summary=self.memory.format_memories_for_prompt(),
+            memories_summary=rel_mem or self.memory.format_memories_for_prompt(limit=8),
             allowed_dirs=self.config.settings.allowed_directories,
             extra_context="; ".join(ctx_parts),
             vision_active=vision_active,
@@ -894,11 +1182,19 @@ class AIEngine:
                 "- Show clear step-by-step reasoning (identify formula/identity, substitute, simplify, verify) adapted to the user's level.\n"
                 "- Never invent missing numbers/symbols; if an image/question is genuinely unreadable, ask cleanly.\n"
             )
+        if ric_analysis is not None:
+            ric_hint = self.ric.logic.build_reasoning_guidance(ric_analysis)
+            if ric_hint:
+                system_prompt += f"\n{ric_hint}\n"
 
         messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
         messages.extend(self._build_clean_llm_history(user_text))
 
-        active_model = self.config.settings.model
+        active_model = (
+            ric_analysis.recommended_model
+            if ric_analysis is not None and ric_analysis.recommended_model
+            else self.config.settings.model
+        )
         if vision_active and self.vision_service is not None:
             if status_callback:
                 status_callback("Analyzing live screen...")
@@ -1820,6 +2116,17 @@ class AIEngine:
                 return AIResponse(
                     text=m_sol.format_response(detail="auto"),
                     used_tools=["math_brain"],
+                    online=online,
+                )
+
+        # Deterministic Science Brain fast-path (Physics & Chemistry with SI units)
+        if any(k in low_clean for k in ("kinetic energy", "molar mass", "molecular weight", "ohm", "newton", "force", "ph of")):
+            sci = self.tools.science_brain.solve(text)
+            if sci.get("ok"):
+                steps_txt = "\n".join(f"- {s}" for s in sci.get("steps", []))
+                return AIResponse(
+                    text=f"**Formula:** {sci['formula']}\n{steps_txt}\n\n**Final Answer:** {sci['answer']}",
+                    used_tools=["science_brain"],
                     online=online,
                 )
 

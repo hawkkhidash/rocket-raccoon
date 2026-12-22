@@ -100,6 +100,15 @@ class MemoryStore:
                 );
                 """
             )
+            cols = {r[1] for r in self._conn.execute("PRAGMA table_info(memories)").fetchall()}
+            if "source" not in cols:
+                self._conn.execute("ALTER TABLE memories ADD COLUMN source TEXT NOT NULL DEFAULT 'user'")
+            if "confidence" not in cols:
+                self._conn.execute("ALTER TABLE memories ADD COLUMN confidence REAL NOT NULL DEFAULT 1.0")
+            if "confirmed" not in cols:
+                self._conn.execute("ALTER TABLE memories ADD COLUMN confirmed INTEGER NOT NULL DEFAULT 1")
+            if "access_count" not in cols:
+                self._conn.execute("ALTER TABLE memories ADD COLUMN access_count INTEGER NOT NULL DEFAULT 0")
 
     def close(self) -> None:
         with self._lock:
@@ -185,21 +194,35 @@ class MemoryStore:
 
     # --- Persistent Memories ------------------------------------------------------
 
-    def upsert_memory(self, key: str, value: str, category: str = "general") -> int:
+    def upsert_memory(
+        self,
+        key: str,
+        value: str,
+        category: str = "general",
+        source: str = "user",
+        confidence: float = 1.0,
+        confirmed: bool = True,
+    ) -> int:
         now = _utc_now()
         safe_key = sanitize_for_memory(key.strip())[:120]
         safe_val = sanitize_for_memory(value.strip())[:1000]
         safe_cat = category.strip()[:50] or "general"
+        safe_src = source.strip()[:60] or "user"
+        conf = max(0.0, min(1.0, float(confidence)))
+        conf_flag = 1 if confirmed else 0
         with self._lock, self._conn:
             self._conn.execute(
                 """
-                INSERT INTO memories (category, key, value, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?)
+                INSERT INTO memories (category, key, value, source, confidence, confirmed, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(category, key) DO UPDATE SET
                     value = excluded.value,
+                    source = excluded.source,
+                    confidence = excluded.confidence,
+                    confirmed = excluded.confirmed,
                     updated_at = excluded.updated_at
                 """,
-                (safe_cat, safe_key, safe_val, now, now),
+                (safe_cat, safe_key, safe_val, safe_src, conf, conf_flag, now, now),
             )
             row = self._conn.execute(
                 "SELECT id FROM memories WHERE category = ? AND key = ?",
@@ -243,6 +266,54 @@ class MemoryStore:
             return ""
         lines = [f"- [{m['category']}] {m['key']}: {m['value']}" for m in items]
         return "\n".join(lines)
+
+    def retrieve_relevant_memories(
+        self,
+        query: str,
+        limit: int = 8,
+        category: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Retrieve memories ranked by token relevance, confirmation status, and confidence."""
+        items = self.list_memories(category=category)
+        if not items:
+            return []
+        q_tokens = set(re.findall(r"[a-z0-9_]{2,}", (query or "").lower()))
+        if not q_tokens:
+            return items[:limit]
+
+        scored: list[tuple[float, dict[str, Any]]] = []
+        for item in items:
+            blob = f"{item.get('category', '')} {item.get('key', '')} {item.get('value', '')}".lower()
+            m_tokens = set(re.findall(r"[a-z0-9_]{2,}", blob))
+            overlap = len(q_tokens & m_tokens)
+            conf = float(item.get("confidence", 1.0) or 1.0)
+            confirmed_bonus = 0.25 if item.get("confirmed", 1) else 0.0
+            score = (overlap / max(1, len(q_tokens))) * 2.0 + conf * 0.5 + confirmed_bonus
+            if overlap > 0 or item.get("category") in ("preference", "feedback"):
+                scored.append((score, item))
+
+        scored.sort(key=lambda x: x[0], reverse=True)
+        return [m for _, m in scored[:limit]]
+
+    def format_relevant_memories_for_prompt(self, query: str, limit: int = 10) -> str:
+        items = self.retrieve_relevant_memories(query, limit=limit)
+        if not items:
+            return ""
+        lines = []
+        for m in items:
+            status = "confirmed" if m.get("confirmed", 1) else "inferred"
+            lines.append(f"- [{m['category']}|{status}] {m['key']}: {m['value']}")
+        return "\n".join(lines)
+
+    def record_feedback(self, topic_key: str, correction_text: str) -> int:
+        return self.upsert_memory(
+            key=topic_key[:100] or "user_correction",
+            value=correction_text,
+            category="feedback",
+            source="user_correction",
+            confidence=1.0,
+            confirmed=True,
+        )
 
     # --- App Aliases --------------------------------------------------------------
 

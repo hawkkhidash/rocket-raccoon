@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
     QTabWidget,
     QTableWidget,
     QTableWidgetItem,
+    QTextEdit,
     QVBoxLayout,
     QWidget,
 )
@@ -189,6 +190,7 @@ class SettingsView(QWidget):
         self.tabs.addTab(self._build_system_tab(), "Appearance && Windows")
         self.tabs.addTab(self._build_permissions_tab(), "Permissions && Folders")
         self.tabs.addTab(self._build_memory_tab(), "Memory && History")
+        self.tabs.addTab(self._build_diagnostics_tab(), "Diagnostics")
         root.addWidget(self.tabs, 1)
 
     # --- Tab 1: AI Brain ---------------------------------------------------------
@@ -1057,4 +1059,59 @@ class SettingsView(QWidget):
         if quality_updated:
             self.visual_quality_changed.emit(new_quality)
         self.settings_applied.emit()
+
+    # --- Tab 6: Self-Diagnostics & Benchmarks ------------------------------------
+
+    def _build_diagnostics_tab(self) -> QWidget:
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.setSpacing(10)
+
+        btn_row = QHBoxLayout()
+        self.run_diag_btn = QPushButton("Run System Diagnostics")
+        self.run_diag_btn.setObjectName("PrimaryButton")
+        self.run_diag_btn.clicked.connect(self._run_diagnostics)
+
+        self.run_bench_btn = QPushButton("Run Intelligence Benchmark")
+        self.run_bench_btn.clicked.connect(self._run_benchmark)
+
+        btn_row.addWidget(self.run_diag_btn)
+        btn_row.addWidget(self.run_bench_btn)
+        btn_row.addStretch(1)
+        lay.addLayout(btn_row)
+
+        self.diag_output = QTextEdit()
+        self.diag_output.setReadOnly(True)
+        self.diag_output.setPlaceholderText("Click 'Run System Diagnostics' to inspect all Rocket subsystems.")
+        self.diag_output.setStyleSheet("font-family: Consolas, monospace; font-size: 12px;")
+        lay.addWidget(self.diag_output, 1)
+        return w
+
+    def _run_diagnostics(self) -> None:
+        from core.diagnostics import DiagnosticsEngine
+
+        eng = DiagnosticsEngine()
+        items = eng.run_all(
+            config=self.config,
+            memory=self.memory,
+            tools=getattr(self.ai_engine, "tools", None),
+            tts=self.tts,
+            stt=self.stt,
+            check_network=False,
+        )
+        self.diag_output.setPlainText(eng.format_report(items))
+
+    def _run_benchmark(self) -> None:
+        from core.benchmark import IntelligenceBenchmark
+
+        bench_file = self.config.db_path.parent / "benchmarks.json"
+        rep = IntelligenceBenchmark().run(record_path=bench_file)
+        lines = [
+            f"Benchmark Run @ {rep['timestamp']}",
+            f"Score: {rep['passed']}/{rep['total']} ({rep['accuracy_pct']}%) in {rep['elapsed_ms']} ms",
+            "",
+        ]
+        for d in rep["details"]:
+            lines.append(f"[{'PASS' if d['ok'] else 'FAIL'}] {d['name']}")
+        self.diag_output.setPlainText("\n".join(lines))
         QMessageBox.information(self, "Rocket Raccoon", "Settings saved and applied.")
